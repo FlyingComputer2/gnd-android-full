@@ -20,6 +20,9 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import com.flyingcomputer.gndfull.transport.CliUsbHandler;
+import com.flyingcomputer.gndfull.transport.RcUsbHandler;
+import com.flyingcomputer.gndfull.transport.msp.MspV2;
+import com.flyingcomputer.gndfull.transport.rover.RoverParams;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -50,6 +53,14 @@ public final class CliView extends LinearLayout {
     private CliUsbHandler link;
     private com.flyingcomputer.gndfull.transport.CliUsbTransport fsLink;
     private ScpConsole fs;
+    private RcUsbHandler rcLink;
+    private RoverParams.Request pendingRc;
+    private Pane pendingRcPane;
+    private final Runnable rcTimeout = () -> {
+        if (pendingRcPane != null) pendingRcPane.print("… no MSP reply; check with get before retrying");
+        pendingRc = null;
+        pendingRcPane = null;
+    };
 
     private final class Pane {
         final ConsoleTarget target;
@@ -234,6 +245,56 @@ public final class CliView extends LinearLayout {
                 new com.flyingcomputer.gndfull.udpfs.UdpfsClient.Config());
     }
 
+    /** Parameter replies share channel 2 with telemetry; never send text to that channel. */
+    public void setRcLink(RcUsbHandler link) {
+        rcLink = link;
+        link.setParamListener(frame -> ui.post(() -> onRcReply(frame)));
+    }
+
+    private void onRcReply(MspV2.Frame frame) {
+        if (pendingRc == null || !pendingRc.matches(frame)) return;
+        ui.removeCallbacks(rcTimeout);
+        pendingRcPane.print(pendingRc.reply(frame));
+        pendingRc = null;
+        pendingRcPane = null;
+    }
+
+    private void sendRc(Pane pane, String line) {
+        if (line.equals("help")) {
+            pane.print("list | get <name> | set <name> <value> | save");
+            return;
+        }
+        if (line.equals("list")) {
+            pane.print("Supported parameter names (use get to read):");
+            pane.print(String.join(" ", RoverParams.ids().keySet()));
+            return;
+        }
+        if (pendingRc != null) {
+            pane.print("! wait for the previous MSP reply");
+            return;
+        }
+        RoverParams.Request req;
+        try {
+            req = RoverParams.parse(line);
+        } catch (IllegalArgumentException e) {
+            pane.print("! " + e.getMessage());
+            return;
+        }
+        if (rcLink == null || !rcLink.isOpen()) {
+            pane.print("! USB RC channel 2 not open");
+            return;
+        }
+        pendingRc = req;
+        pendingRcPane = pane;
+        if (!rcLink.sendMsp(req.wire())) {
+            pendingRc = null;
+            pendingRcPane = null;
+            pane.print("! USB RC busy, not sent");
+            return;
+        }
+        ui.postDelayed(rcTimeout, REPLY_TIMEOUT_MS);
+    }
+
     private void onReply(int port, String text) {
         for (Pane p : panes) {
             if (p.target.port == port) {
@@ -255,7 +316,7 @@ public final class CliView extends LinearLayout {
             border.setStroke(dp(on ? 2 : 1), on ? BORDER_FOCUS : BORDER);
             p.box.setBackground(border);
             p.title.setTextColor(on ? BORDER_FOCUS : 0xff708090);
-            p.title.setText(p.target.label + " :" + p.target.port);
+            p.title.setText(p.target == ConsoleTarget.ROV_RC ? "rov rc MSP" : p.target.label + " :" + p.target.port);
             LayoutParams lp = (LayoutParams) p.box.getLayoutParams();
             if (lp != null) {
                 lp.weight = on ? FOCUSED_WEIGHT : 1f;
@@ -356,6 +417,10 @@ public final class CliView extends LinearLayout {
         Pane p = panes[focus];
         p.history.add(line);
         p.print("> " + line);
+        if (p.target == ConsoleTarget.ROV_RC) {
+            sendRc(p, line);
+            return;
+        }
         if (p.target.local) {
             ScpConsole c = fs;
             if (c == null) {
@@ -385,6 +450,10 @@ public final class CliView extends LinearLayout {
 
     /** Stops routing replies here (the link outlives this view's activity). */
     public void detach() {
+        ui.removeCallbacks(rcTimeout);
+        pendingRc = null;
+        pendingRcPane = null;
+        if (rcLink != null) rcLink.setParamListener(null);
         for (Pane p : panes) {
             ui.removeCallbacks(p.timeout);
         }

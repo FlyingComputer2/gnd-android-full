@@ -297,6 +297,12 @@ public final class Completions {
                     "set snd fec_spread_ms <ms>",
                     "set snd fec none|block");
 
+    /** Rover parameter CLI (local MSP translation). */
+    private static final String RC_PARAMS = String.join("|",
+            com.flyingcomputer.gndfull.transport.rover.RoverParams.ids().keySet());
+    public static final Grammar RC = new Grammar(
+            "help", "list", "get " + RC_PARAMS, "set " + RC_PARAMS + " <value>", "save");
+
     /**
      * Up to {@code limit} candidates for {@code line}: history lines that extend it (newest
      * first), then the grammar's next words, without duplicates.
