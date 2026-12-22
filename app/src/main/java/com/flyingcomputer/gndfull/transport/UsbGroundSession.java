@@ -217,6 +217,8 @@ public final class UsbGroundSession implements AutoCloseable {
     }
 
     /** The ground consoles over USB channel 4 (open while connected to a ground that has it). */
+    public RcUsbHandler rcUsb() { return rcUsb; }
+
     public CliUsbHandler cliUsb() {
         return cliUsb;
     }

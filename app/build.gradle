@@ -16,8 +16,8 @@ android {
         applicationId 'com.flyingcomputer.gndfull'
         minSdk 26
         targetSdk 35
-        versionCode 39
-        versionName '0.1.39-multisel'
+        versionCode 40
+        versionName '0.1.40-rov-rc'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {
             cmake {
