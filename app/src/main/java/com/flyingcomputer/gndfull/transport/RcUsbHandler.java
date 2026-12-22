@@ -4,6 +4,7 @@ import com.flyingcomputer.gndfull.UsbProxy;
 import com.flyingcomputer.gndfull.transport.msp.MspV2;
 import com.flyingcomputer.gndfull.transport.rover.GroundLinkFrame;
 import com.flyingcomputer.gndfull.transport.rover.RoverTelemFrame;
+import java.util.function.Consumer;
 
 /**
  * USB channel 2: bidirectional {@code rc-v1} MSP v2 frames: rover telemetry (0x4220) and the
@@ -19,6 +20,13 @@ public final class RcUsbHandler implements UsbProxy.Handler {
 
     private volatile UsbProxy.Channel channel;
     private volatile Listener listener;
+    private volatile Consumer<MspV2.Frame> paramListener;
+
+    public void setParamListener(Consumer<MspV2.Frame> listener) {
+        paramListener = listener;
+    }
+
+    public boolean isOpen() { return channel != null; }
     private volatile RoverTelemFrame lastTelemetry;
 
     public void setListener(Listener listener) {
@@ -55,6 +63,10 @@ public final class RcUsbHandler implements UsbProxy.Handler {
                 return;
             }
             if (frame.function() != RoverTelemFrame.FUNCTION) {
+                Consumer<MspV2.Frame> l = paramListener;
+                if (l != null && frame.function() >= 0x4210 && frame.function() <= 0x4212) {
+                    l.accept(frame);
+                }
                 return;
             }
             RoverTelemFrame telem = RoverTelemFrame.unpack(frame.payload());

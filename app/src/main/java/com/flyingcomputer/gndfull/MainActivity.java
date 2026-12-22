@@ -366,6 +366,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         cliView = new CliView(this);
         // Consoles over the ground USB link (channel 4), not IP.
         cliView.setLink(usbSession.cliUsb());
+        cliView.setRcLink(usbSession.rcUsb());
         cliView.setVisibility(View.GONE);
         root.addView(
                 cliView,

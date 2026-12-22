@@ -14,7 +14,9 @@ public enum ConsoleTarget {
     // Ground winject-l3 console (cfg.console_in).
     GND_L3("gnd l3", 2400, Completions.L3),
     // Rover files (udpfs), ground relay upstream 11; commands run in the app.
-    ROV_FS("rov fs", 2440, Completions.SCP, true);
+    ROV_FS("rov fs", 2440, Completions.SCP, true),
+    // Rover parameter commands are translated to MSP over USB channel 2, not UDP text.
+    ROV_RC("rov rc", 5120, Completions.RC, true);
 
     public final String label;
     public final int port;
