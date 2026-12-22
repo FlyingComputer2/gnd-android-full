@@ -189,6 +189,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                         // RC + telemetry on USB channel 2, driven by EdgeTX's CRSF
                         // external module (see RoverControlBridge).
                         true);
+        // csv-logger streams of the boards (USB channel 6) and the phone's own.
+        usbSession.setCsvLog(this, GndFullApp.from(this).csvLog());
 
         float density = getResources().getDisplayMetrics().density;
         int padH = Math.round(density * 6f);
