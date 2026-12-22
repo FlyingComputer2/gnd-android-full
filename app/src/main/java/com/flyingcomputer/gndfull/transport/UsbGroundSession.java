@@ -6,13 +6,19 @@ import android.view.Surface;
 import com.flyingcomputer.gndfull.UsbProxy;
 import com.flyingcomputer.gndfull.VideoReceiver;
 import com.flyingcomputer.gndfull.control.ControlSession;
+import com.flyingcomputer.gndfull.csvlog.CsvLogService;
+import com.flyingcomputer.gndfull.csvlog.CsvLogUsbHandler;
+import com.flyingcomputer.gndfull.csvlog.PhoneStats;
 import com.flyingcomputer.gndfull.crsf.RoverCrossfireTelemetry;
 import com.flyingcomputer.gndfull.transport.rover.GroundLinkFrame;
 import com.flyingcomputer.gndfull.transport.rover.LinkRate;
 import com.flyingcomputer.gndfull.transport.rover.RoverTelemFrame;
 import com.flyingcomputer.gndfull.video.VideoMetrics;
 
-/** One USB connection: video ch0 + RC ch2 + sync ch3 + CLI ch4 (optional) + metrics. */
+/**
+ * One USB connection: video ch0 + RC ch2 + sync ch3 + CLI ch4 (optional) + csv log ch6 (optional) +
+ * metrics.
+ */
 public final class UsbGroundSession implements AutoCloseable {
     public interface Listener {
         void onStatus(String message);
@@ -49,6 +55,16 @@ public final class UsbGroundSession implements AutoCloseable {
     /** The ground's text consoles on USB channel 4; lives across connections. */
     private final CliUsbHandler cliUsb = new CliUsbHandler();
     private RoverControlBridge bridge;
+    /** The csv-logger recorder (USB channel 6 and the phone's own streams); null = not recording. */
+    private CsvLogService csvLog;
+    private android.content.Context csvContext;
+    private PhoneStats phoneStats;
+
+    /** Records the boards' csv streams (channel 6) and the phone's own while connected. */
+    public synchronized void setCsvLog(android.content.Context context, CsvLogService log) {
+        this.csvContext = context.getApplicationContext();
+        this.csvLog = log;
+    }
 
     public UsbGroundSession(ControlSession control, Listener listener, boolean enableRc) {
         this.control = control;
@@ -113,6 +129,12 @@ public final class UsbGroundSession implements AutoCloseable {
         UsbProxy.Channel syncChannel = proxy.registerHandler(SynchClient.CHANNEL, clock);
         UsbProxy.Channel cliChannel =
                 proxy.registerOptionalHandler(CliUsbHandler.CHANNEL, cliUsb.sessionHandler());
+        // Old grounds have no channel 6: connect() still succeeds without it.
+        final UsbProxy.Channel csvChannel =
+                csvLog != null && csvLog.enabled()
+                        ? proxy.registerOptionalHandler(
+                                CsvLogUsbHandler.CHANNEL, new CsvLogUsbHandler(csvLog))
+                        : null;
         // Handlers keep their own bridge: closeInternals() clears the field before the proxy's
         // channel workers deliver onClose.
         final RoverControlBridge rcBridge =
@@ -123,6 +145,7 @@ public final class UsbGroundSession implements AutoCloseable {
             videoChannel.open(8);
             syncChannel.open(2);
             openCli(cliChannel);
+            openCsv(csvChannel);
             control.onUsbConnected();
             if (listener != null) {
                 listener.onStatus("Video channel 0 open (EdgeTX-only mode)");
@@ -162,6 +185,7 @@ public final class UsbGroundSession implements AutoCloseable {
         rcChannel.open(8);
         syncChannel.open(2);
         openCli(cliChannel);
+        openCsv(csvChannel);
         control.onUsbConnected();
         if (listener != null) {
             listener.onStatus("Video channel 0 open (rtp-h264-v1)");
@@ -174,6 +198,21 @@ public final class UsbGroundSession implements AutoCloseable {
             cliChannel.open(4);
         } else if (listener != null) {
             listener.onStatus("Ground has no USB CLI channel 4; update gnd-esp32p4");
+        }
+    }
+
+    private void openCsv(UsbProxy.Channel csvChannel) throws Exception {
+        if (csvChannel == null) {
+            return;
+        }
+        if (csvChannel.available()) {
+            csvChannel.open(CsvLogUsbHandler.WINDOW);
+        } else if (listener != null) {
+            listener.onStatus("Ground has no csv-log channel 6; update gnd-esp32p4");
+        }
+        // The phone's own streams record whenever logging is on, with or without the boards'.
+        if (csvLog != null && csvContext != null && phoneStats == null) {
+            phoneStats = new PhoneStats(csvContext, csvLog, this);
         }
     }
 
@@ -228,6 +267,10 @@ public final class UsbGroundSession implements AutoCloseable {
     }
 
     private void closeInternals() {
+        if (phoneStats != null) {
+            phoneStats.close();
+            phoneStats = null;
+        }
         if (bridge != null) {
             bridge.close();
             bridge = null;

@@ -1,0 +1,95 @@
+package com.flyingcomputer.gndfull.csvlog;
+
+import java.io.File;
+
+/**
+ * The phone's recorder for the csv-logger streams: one {@link CsvLogger} for a session directory
+ * ({@code <external files>/linklog/<session>/}), fed by the boards' datagrams (USB channel 6) and
+ * by the phone's own streams. Every call is synchronized: the channel worker, the phone sampler
+ * and the UI come from different threads.
+ *
+ * <p>Retention: {@link #maintain} syncs the open files every few seconds and, every minute,
+ * trims the oldest files under the linklog root to {@code retentionBytes}.
+ */
+public final class CsvLogService {
+    /** Rotate each file after this many rows (about a day of a 2 s stream is 43200). */
+    public static final int MAX_LINES = 50_000;
+    /** Rotate a file before it passes this many bytes. */
+    public static final long MAX_BYTES = 4L << 20;
+    /** Default cap for all sessions together. */
+    public static final long DEFAULT_RETENTION_BYTES = 2L << 30;
+    private static final long TRIM_PERIOD_MS = 60_000;
+
+    private final File root;
+    private final long sessionBoot;
+    private final CsvLogger logger;
+    private final long retentionBytes;
+    private volatile boolean enabled = true;
+    private long lastTrimMs = Long.MIN_VALUE / 2;
+
+    /**
+     * @param root the linklog directory
+     * @param session the session directory name under it (e.g. 20261222-071500)
+     * @param sessionBoot the number the phone's own streams use as their boot number (an app
+     *     session); increasing across sessions
+     */
+    public CsvLogService(File root, String session, long sessionBoot, long retentionBytes) {
+        this.root = root;
+        this.sessionBoot = sessionBoot;
+        this.retentionBytes = retentionBytes;
+        this.logger = new CsvLogger(new File(root, session), MAX_LINES, MAX_BYTES);
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    public void setEnabled(boolean on) {
+        enabled = on;
+    }
+
+    public long sessionBoot() {
+        return sessionBoot;
+    }
+
+    /** A board's datagram (USB channel 6). */
+    public synchronized void onDatagram(byte[] data) {
+        if (enabled) {
+            logger.onDatagram(data, data.length);
+        }
+    }
+
+    /** A row of a phone stream (device "phone"); bootUs = SystemClock.elapsedRealtimeNanos() / 1000. */
+    public synchronized void phoneRow(String name, String header, boolean onChange, String row) {
+        if (enabled) {
+            logger.localRow(name, sessionBoot, header, onChange, row);
+        }
+    }
+
+    public synchronized CsvLogger.Stats stats() {
+        final CsvLogger.Stats s = new CsvLogger.Stats();
+        s.datagrams = logger.stats.datagrams;
+        s.rows = logger.stats.rows;
+        s.snapshotsSkipped = logger.stats.snapshotsSkipped;
+        s.badDatagrams = logger.stats.badDatagrams;
+        s.rowsBeforeHeader = logger.stats.rowsBeforeHeader;
+        s.writeErrors = logger.stats.writeErrors;
+        s.rotations = logger.stats.rotations;
+        s.filesOpened = logger.stats.filesOpened;
+        s.headers = logger.stats.headers;
+        return s;
+    }
+
+    /** Call about once a second with a monotonic ms clock. */
+    public synchronized void maintain(long nowMs) {
+        logger.maintain(nowMs);
+        if (nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
+            lastTrimMs = nowMs;
+            logger.trim(root, retentionBytes);
+        }
+    }
+
+    public synchronized void close() {
+        logger.close();
+    }
+}
