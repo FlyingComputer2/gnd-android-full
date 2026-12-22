@@ -20,7 +20,7 @@ import java.util.Locale;
  *
  * <ul>
  *   <li>{@code phone_sys_stat}: battery_pct, battery_temp_c, thermal_status, mem_free_kb
- *   <li>{@code phone_krono}: wall_us, time_source, auto_time (on_change)
+ *   <li>{@code phone_krono}: wall_us, time_source, auto_time (every row: the boot_us to wall-clock anchor)
  *   <li>{@code phone_video_stat}: the decoder's counters and the last 1 s window
  *   <li>{@code rov_link_stat}: the ground's 0x4230 link frame (rover -> ground, as the ground
  *       measures it): the cross-check of the boards' own {@code rov_*} streams
@@ -46,6 +46,12 @@ public final class PhoneStats implements AutoCloseable {
         thread.start();
     }
 
+    /** Wall clock in microseconds (java.time keeps the platform's sub-millisecond resolution). */
+    private static long wallUs() {
+        final java.time.Instant now = java.time.Instant.now();
+        return now.getEpochSecond() * 1_000_000L + now.getNano() / 1000;
+    }
+
     private static String fixed1(double v) {
         return String.format(Locale.ROOT, "%.1f", v);
     }
@@ -69,6 +75,9 @@ public final class PhoneStats implements AutoCloseable {
         if (!log.enabled()) {
             return;
         }
+        // File sync and retention also run here: without a channel-6 ground (an old one) the
+        // boards' datagram handler never calls maintain().
+        log.maintain(SystemClock.elapsedRealtime());
         final long bootUs = SystemClock.elapsedRealtimeNanos() / 1000;
         final long nowNanos = System.nanoTime();
 
@@ -111,7 +120,7 @@ public final class PhoneStats implements AutoCloseable {
             // leave empty
         }
         log.phoneRow("krono", "boot_us,wall_us,time_source,auto_time", false,
-                bootUs + "," + (System.currentTimeMillis() * 1000L) + ",phone," + (autoTime < 0 ? "" : autoTime));
+                bootUs + "," + (wallUs()) + ",phone," + (autoTime < 0 ? "" : autoTime));
 
         // phone_video_stat and the ground's link frame need a connected session
         final VideoMetrics vm = session.videoMetrics();
