@@ -74,7 +74,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private CliView cliView;
     private FilesView filesView;
     private FrameLayout videoPane;
-    private int videoHeightRc;
+    private boolean videoFirst;
+    private float videoAspect = 16f / 9f;
+    private View lcdPreview;
+    private FrameLayout lcdFrame;
+    private static final int CONFIG_SAVE = 43, CONFIG_OPEN = 44;
     private int videoHeightCli;
     /** RC, CLI or FILES; anything but RC keeps driving blocked. */
     private DrivingMode activeMode = DrivingMode.RC;
@@ -188,6 +192,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                             public void onTelemetry(RoverTelemFrame telem) {}
 
                             @Override
+                            public void onVideoAspect(float ratio) {
+                                ui.post(() -> {
+                                    videoAspect = ratio;
+                                    if (videoPane != null) videoPane.requestLayout();
+                                });
+                            }
+
+                            @Override
                             public void onVideoMetrics(VideoMetrics.Snapshot metrics) {}
                         },
                         // RC + telemetry on USB channel 2, driven by EdgeTX's CRSF
@@ -200,7 +212,25 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         int padH = Math.round(density * 6f);
         int padV = Math.round(density * 2f);
         int barH = Math.round(density * 28f);
-        LinearLayout root = new LinearLayout(this);
+        videoFirst = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("video_first", true);
+        LinearLayout root = new LinearLayout(this) {
+            @Override protected void onMeasure(int ws, int hs) {
+                int w = View.MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
+                int h = View.MeasureSpec.getSize(hs) - getPaddingTop() - getPaddingBottom();
+                if (w > 0 && h > 0 && lcdFrame != null) {
+                    int free = Math.max(2, h - Math.round(144 * density));
+                    int sticks = Math.min(free / 2, Math.round(w * 0.55f));
+                    boolean rc = activeMode == DrivingMode.RC;
+                    DisplayFit fit = new DisplayFit(w, rc ? free - sticks : videoHeightCli,
+                            videoAspect, videoFirst, rc);
+                    videoPane.getLayoutParams().height = fit.videoHeight;
+                    videoSurface.getLayoutParams().height = fit.videoHeight;
+                    videoSurface.getLayoutParams().width = fit.videoWidth;
+                    lcdFrame.getLayoutParams().height = fit.lcdHeight;
+                }
+                super.onMeasure(ws, hs);
+            }
+        };
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xffeef1f3);
 
@@ -280,15 +310,18 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                         ViewGroup.LayoutParams.MATCH_PARENT, barH + padV * 2));
 
         videoPane = new FrameLayout(this);
-        int videoHeight = Math.round(density * 220f);
-        videoHeightRc = videoHeight;
+        int videoHeight = 1;
+        videoPane.setBackgroundColor(0xff080b0f);
+        videoPane.setOnClickListener(v -> {
+            if (!videoFirst && activeMode == DrivingMode.RC) prioritizeVideo(true);
+        });
         videoHeightCli = Math.round(density * 120f);
         videoSurface = new SurfaceView(this);
         videoSurface.getHolder().addCallback(this);
         videoPane.addView(
                 videoSurface,
                 new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, videoHeight));
+                        ViewGroup.LayoutParams.MATCH_PARENT, videoHeight, Gravity.CENTER));
         osd = new TextView(this);
         // Green bold monospace on a darkened box: readable over any video, columns line up.
         osd.setTextColor(0xff39ff6a);
@@ -315,10 +348,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         lcdView = new EdgeTxLcdView(this, null);
         lcdView.bind(control.adapter());
         edgeTxUi.wireLcdTouch(lcdView);
-        lcdPane.addView(
-                lcdView,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        lcdFrame = new FrameLayout(this);
+        lcdFrame.addView(lcdView, new FrameLayout.LayoutParams(-1, -1));
+        lcdPreview = new View(this);
+        lcdPreview.setContentDescription("Enlarge EdgeTX");
+        lcdPreview.setOnClickListener(v -> prioritizeVideo(false));
+        lcdFrame.addView(lcdPreview, new FrameLayout.LayoutParams(-1, -1));
+        lcdPane.addView(lcdFrame, new LinearLayout.LayoutParams(-1, 1));
+        refreshPriority();
         LinearLayout lcdNav = new LinearLayout(this);
         lcdNav.setOrientation(LinearLayout.HORIZONTAL);
         lcdNav.setPadding(padH, padV, padH, padV);
@@ -560,6 +597,15 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         storage.setOnClickListener(v -> chooseMetricsStorage(storage));
         actions.addView(storage);
         actions.addView(export);
+        LinearLayout config = new LinearLayout(this);
+        for (boolean restore : new boolean[]{false, true}) {
+            Button button = new Button(this);
+            button.setAllCaps(false);
+            button.setText(restore ? "Import config" : "Export config");
+            button.setOnClickListener(v -> chooseConfig(restore));
+            config.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        actions.addView(config);
         boolean[] handedOff = new boolean[1];
         new AlertDialog.Builder(this)
                 .setTitle("Connection & EdgeTX")
@@ -622,13 +668,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (m == DrivingMode.FILES) {
             filesView.onShown();
         }
-        int h = on ? videoHeightCli : videoHeightRc;
-        ViewGroup.LayoutParams lp = videoPane.getLayoutParams();
-        lp.height = h;
-        videoPane.setLayoutParams(lp);
-        ViewGroup.LayoutParams sp = videoSurface.getLayoutParams();
-        sp.height = h;
-        videoSurface.setLayoutParams(sp);
+        refreshPriority();
         // The previous panel's keyboard goes with it.
         View focused = getCurrentFocus();
         if (focused != null) {
@@ -686,6 +726,19 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == CONFIG_SAVE || requestCode == CONFIG_OPEN) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            Uri uri = data.getData();
+            if (requestCode == CONFIG_SAVE) transferConfig(uri, false);
+            else new AlertDialog.Builder(this)
+                    .setTitle("Replace GND and EdgeTX settings?")
+                    .setMessage("This replaces the entire active EdgeTX SD folder, including models, "
+                            + "scripts and sounds, plus GND switches and preferences. Only import trusted "
+                            + "GND backups. Export your current configuration first if you want to keep it.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Replace", (d, w) -> transferConfig(uri, true)).show();
+            return;
+        }
         if (requestCode == REQUEST_EXPORT_METRICS) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 exportMetrics(data.getData());
@@ -695,6 +748,79 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (requestCode == REQUEST_UPLOAD && resultCode == RESULT_OK && data != null) {
             filesView.onUploadPicked(data.getData());
         }
+    }
+
+    private void chooseConfig(boolean restore) {
+        if (control.radioPowered()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Turn off EdgeTX first?")
+                    .setMessage("Park and disarm the rover. EdgeTX must be off to transfer the complete SD folder. "
+                            + "It will stay off until you tap PWR.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Turn off and continue", (d, w) -> {
+                        if (control.radioPowered()) toggleRadioPower();
+                        if (!control.radioPowered()) chooseConfig(restore);
+                    }).show();
+            return;
+        }
+        Intent picker = new Intent(restore ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(restore ? "*/*" : "application/zip");
+        if (!restore) {
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
+                    .format(new java.util.Date());
+            picker.putExtra(Intent.EXTRA_TITLE, "GND-config-" + stamp + ".zip");
+        }
+        try {
+            startActivityForResult(picker, restore ? CONFIG_OPEN : CONFIG_SAVE);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No document picker available", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void transferConfig(Uri uri, boolean restore) {
+        GndFullApp app = GndFullApp.from(this);
+        AlertDialog progress = new AlertDialog.Builder(this)
+                .setMessage(restore ? "Restoring GND and EdgeTX…" : "Saving GND and EdgeTX…")
+                .setCancelable(false).show();
+        new Thread(() -> {
+            String error = null;
+            try {
+                new ConfigTransfer(app).run(uri, restore);
+            } catch (Exception failure) {
+                Log.e(TAG, "Configuration transfer failed", failure);
+                error = failure.getMessage() == null ? "Cannot read or write backup" : failure.getMessage();
+            }
+            String problem = error;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                progress.dismiss();
+                if (restore && problem == null) {
+                    edgeTxUi.setSwitchConfig(SwitchConfigDialog.load(this));
+                    videoFirst = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("video_first", true);
+                    refreshPriority();
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle(problem != null ? "Transfer failed" : restore ? "Configuration restored" : "Backup saved")
+                        .setMessage(problem != null ? problem : restore
+                                ? "Tap PWR to load EdgeTX. Verify the model and controls before driving."
+                                : "The ZIP contains GND settings and the entire active EdgeTX SD folder.")
+                        .setPositiveButton("OK", null).show();
+            });
+        }, "configuration-transfer").start();
+    }
+
+    private void prioritizeVideo(boolean first) {
+        videoFirst = first;
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putBoolean("video_first", first).apply();
+        refreshPriority();
+    }
+
+    private void refreshPriority() {
+        lcdPreview.setVisibility(videoFirst ? View.VISIBLE : View.GONE);
+        videoPane.setContentDescription(videoFirst ? "Video" : "Enlarge video");
+        osd.setTextSize(videoFirst && activeMode == DrivingMode.RC ? 12f : 9f);
+        videoPane.requestLayout();
+        lcdFrame.requestLayout();
     }
 
     private void toggleRadioPower() {

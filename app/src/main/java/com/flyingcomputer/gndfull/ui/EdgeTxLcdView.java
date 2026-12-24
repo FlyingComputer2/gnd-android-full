@@ -103,7 +103,7 @@ public final class EdgeTxLcdView extends View {
             return;
         }
         int height = Math.round(width * 272f / 480f);
-        setMeasuredDimension(width, height);
+        setMeasuredDimension(width, resolveSize(height, heightMeasureSpec));
     }
 
     @Override

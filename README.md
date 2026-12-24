@@ -2,6 +2,24 @@
 
 Android ground station with on-device EdgeTX UI, virtual gimbals/switches, and USB rover video from the ground P4. This repository implements **milestone 0 / touch-display prototype scaffolding** described in the planning docs under [`../aidocs/gnd-android-full/`](../aidocs/gnd-android-full/).
 
+## Display priority
+
+Video starts large. Tap the smaller EdgeTX display to enlarge it, then tap the video to swap back.
+The preview tap is consumed. The large LCD handles ordinary touch input. Both displays fit without
+stretching. Video uses the decoded crop and pixel aspect ratio, defaulting to 16:9 before decoding.
+
+## Configuration backup and restore
+
+Park and disarm before using **☰ → Export config** or **Import config**. Confirm PWR off
+to flush EdgeTX, then use the Android picker. Save outside the active SD tree. The ZIP contains the
+entire mounted EdgeTX SD tree, switch layout, logging choices and screen priority. GND metrics,
+remote board settings, SCP downloads, app binaries and live control positions are separate.
+Use trusted GND config ZIPs only. These include scripts and replace the entire active SD tree.
+Back up before importing. Keep the app open and storage attached until completion. Imports use
+temporary cache and staging space and check ZIP paths, CRCs and the format marker before replacement.
+Limit 50,000 entries and 2 GiB. Tap PWR to restart and verify model, channel mapping and failsafe
+with the rover secured before use.
+
 ## Background radio
 
 While PWR is on, a foreground service keeps the existing EdgeTX process active during app switching.
