@@ -1,6 +1,8 @@
 package com.flyingcomputer.gndfull.csvlog;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
 
 /**
  * The phone's recorder for the csv-logger streams: one {@link CsvLogger} for a session directory
@@ -25,6 +27,7 @@ public final class CsvLogService {
     private final CsvLogger logger;
     private final long retentionBytes;
     private volatile boolean enabled = true;
+    private boolean exporting;
     private long lastTrimMs = Long.MIN_VALUE / 2;
 
     /**
@@ -83,9 +86,28 @@ public final class CsvLogService {
     /** Call about once a second with a monotonic ms clock. */
     public synchronized void maintain(long nowMs) {
         logger.maintain(nowMs);
-        if (nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
+        if (!exporting && nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
             lastTrimMs = nowMs;
             logger.trim(root, retentionBytes);
+        }
+    }
+
+    public interface Destination {
+        OutputStream open() throws IOException;
+    }
+
+    /** Run on a worker thread. Pause retention only, never the incoming streams. */
+    public int exportZip(Destination destination) throws IOException {
+        synchronized (this) {
+            if (exporting) throw new IOException("Export already running");
+            exporting = true;
+        }
+        try {
+            return new MetricsArchive(root, this).write(destination);
+        } finally {
+            synchronized (this) {
+                exporting = false;
+            }
         }
     }
 

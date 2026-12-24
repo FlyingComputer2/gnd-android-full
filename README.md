@@ -2,6 +2,13 @@
 
 Android ground station with on-device EdgeTX UI, virtual gimbals/switches, and USB rover video from the ground P4. This repository implements **milestone 0 / touch-display prototype scaffolding** described in the planning docs under [`../aidocs/gnd-android-full/`](../aidocs/gnd-android-full/).
 
+## Export recorded metrics
+
+Open **☰ → Export metrics (ZIP)**, choose Downloads or another destination, and tap **Save**.
+Wait for the saved file count. The archive groups all retained ROV, GND and phone logs by session.
+Recording continues and originals stay in place. No all-files permission or ADB is required.
+If the save fails, discard any incomplete ZIP and retry.
+
 ## What works in this baseline
 
 | Area | Status |
