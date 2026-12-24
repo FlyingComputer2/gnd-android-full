@@ -8,8 +8,8 @@ Grant **☰ → Files access** to record in `Download/FlyingComputer/linklog/<se
 On Android 11+ automatic mode prefers the first writable removable volume (including USB storage),
 then phone Downloads. Choose **☰ → Metrics storage** to pin a mounted card or phone Downloads.
 The button displays the active path. Opening the menu or resuming the app rechecks storage.
-Without access, recording uses app storage. A write failure switches subsequent rows to app storage.
-A failed row can be lost. Each active location has its own 2 GiB retention limit.
+Without shared storage or after a write failure, recording pauses. Reopen the menu after restoring access.
+**Delete private logs** removes earlier app-private recordings after confirmation. Export first to keep a copy. Each active location has its own 2 GiB retention limit.
 ZIP export includes accessible previous app sessions and mounted log folders. Shared logs
 remain visible outside the app. Keep unrelated files out of the recording directory.
 

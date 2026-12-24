@@ -43,16 +43,12 @@ public final class GndFullApp extends Application {
             // The phone's own streams use an increasing session number as their boot number.
             final long boot = prefs.getLong("csv_session", 0) + 1;
             prefs.edit().putLong("csv_session", boot).apply();
-            java.io.File base = getExternalFilesDir(null);
-            if (base == null) {
-                base = getFilesDir();
-            }
             final String session =
                     new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
                             .format(new java.util.Date());
             csvLog =
                     new CsvLogService(
-                            new java.io.File(base, "linklog"),
+                            null,
                             session,
                             boot,
                             CsvLogService.DEFAULT_RETENTION_BYTES);
@@ -62,15 +58,18 @@ public final class GndFullApp extends Application {
         return csvLog;
     }
 
+    public List<File> legacyMetricsFolders() {
+        List<File> folders = new ArrayList<>();
+        folders.add(new File(getFilesDir(), "linklog"));
+        File external = getExternalFilesDir(null);
+        if (external != null) folders.add(new File(external, "linklog"));
+        return folders;
+    }
+
     public synchronized void refreshMetricsStorage() {
         if (csvLog == null) return;
-        File external = getExternalFilesDir(null);
-        File internal = new File(getFilesDir(), "linklog");
-        File fallback = external == null ? internal : new File(external, "linklog");
-        List<File> locations = new ArrayList<>();
-        locations.add(internal);
-        locations.add(fallback);
-        File chosen = fallback;
+        List<File> locations = legacyMetricsFolders();
+        File chosen = null;
         if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) {
             File shared = new File(AppStorage.publicRoot(), "linklog");
             locations.add(shared);

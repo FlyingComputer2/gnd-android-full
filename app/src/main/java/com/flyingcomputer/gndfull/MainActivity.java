@@ -479,6 +479,33 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    private String metricsStorageLabel(GndFullApp app) {
+        java.io.File dir = app.csvLog().directory();
+        return dir == null ? "Metrics paused · Check Files access and storage"
+                : "Metrics storage · " + dir;
+    }
+
+    private void confirmPrivateLogCleanup(GndFullApp app) {
+        new AlertDialog.Builder(this)
+                .setTitle("Delete private logs?")
+                .setMessage("Permanently delete old app-private metrics only. Shared logs, ZIP exports, "
+                        + "EdgeTX and switch settings stay intact. Export first if you need a copy.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, which) -> new Thread(() -> {
+                    String result;
+                    try {
+                        int count = app.csvLog().deleteLegacyLogs(app.legacyMetricsFolders());
+                        result = "Deleted " + count + " private logs";
+                    } catch (java.io.IOException | RuntimeException e) {
+                        result = "Cleanup failed: " + e.getMessage();
+                    }
+                    String message = result;
+                    new Handler(Looper.getMainLooper()).post(() ->
+                            Toast.makeText(app, message, Toast.LENGTH_LONG).show());
+                }, "metrics-cleanup").start())
+                .show();
+    }
+
     private void chooseMetricsStorage(Button button) {
         if (!allFilesAccess()) {
             requestAllFilesAccess();
@@ -509,7 +536,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                             .putString("metrics_volume", paths.get(index)).apply();
                     GndFullApp app = GndFullApp.from(this);
                     app.refreshMetricsStorage();
-                    button.setText("Metrics storage · " + app.csvLog().directory());
+                    button.setText(metricsStorageLabel(app));
                 })
                 .show();
     }
@@ -525,10 +552,14 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         actions.setOrientation(LinearLayout.VERTICAL);
         Button storage = new Button(this);
         storage.setAllCaps(false);
-        storage.setText("Metrics storage · " + app.csvLog().directory());
+        storage.setText(metricsStorageLabel(app));
         storage.setOnClickListener(v -> chooseMetricsStorage(storage));
         actions.addView(storage);
         actions.addView(export);
+        Button cleanup = new Button(this);
+        cleanup.setText("Delete private logs");
+        cleanup.setOnClickListener(v -> confirmPrivateLogCleanup(app));
+        actions.addView(cleanup);
         boolean[] handedOff = new boolean[1];
         new AlertDialog.Builder(this)
                 .setTitle("Connection & EdgeTX")

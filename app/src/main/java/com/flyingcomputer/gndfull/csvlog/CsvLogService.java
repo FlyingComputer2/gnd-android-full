@@ -23,7 +23,6 @@ public final class CsvLogService {
     private static final long TRIM_PERIOD_MS = 60_000;
 
     private volatile File root;
-    private final File fallback;
     private final String session;
     private final java.util.Set<File> roots = new java.util.LinkedHashSet<>();
     private final long sessionBoot;
@@ -41,12 +40,11 @@ public final class CsvLogService {
      */
     public CsvLogService(File root, String session, long sessionBoot, long retentionBytes) {
         this.root = root;
-        this.fallback = root;
         this.session = session;
-        roots.add(root);
+        if (root != null) roots.add(root);
         this.sessionBoot = sessionBoot;
         this.retentionBytes = retentionBytes;
-        this.logger = new CsvLogger(new File(root, session), MAX_LINES, MAX_BYTES);
+        this.logger = new CsvLogger(root == null ? null : new File(root, session), MAX_LINES, MAX_BYTES);
     }
 
     public File directory() {
@@ -55,15 +53,15 @@ public final class CsvLogService {
 
     public synchronized void useStorage(File target, File... history) {
         java.util.Collections.addAll(roots, history);
-        roots.add(target);
-        if (root.equals(target)) return;
-        logger.changeDirectory(new File(target, session));
+        if (target != null) roots.add(target);
+        if (java.util.Objects.equals(root, target)) return;
+        logger.changeDirectory(target == null ? null : new File(target, session));
         root = target;
         lastTrimMs = Long.MIN_VALUE / 2;
     }
 
     private void checkStorage(long errors) {
-        if (logger.stats.writeErrors != errors && !root.equals(fallback)) useStorage(fallback);
+        if (logger.stats.writeErrors != errors) useStorage(null);
     }
 
     public boolean enabled() {
@@ -80,7 +78,7 @@ public final class CsvLogService {
 
     /** A board's datagram (USB channel 6). */
     public synchronized void onDatagram(byte[] data) {
-        if (enabled) {
+        if (enabled && root != null) {
             long before = logger.stats.writeErrors;
             logger.onDatagram(data, data.length);
             checkStorage(before);
@@ -89,7 +87,7 @@ public final class CsvLogService {
 
     /** A row of a phone stream (device "phone"); bootUs = SystemClock.elapsedRealtimeNanos() / 1000. */
     public synchronized void phoneRow(String name, String header, boolean onChange, String row) {
-        if (enabled) {
+        if (enabled && root != null) {
             long before = logger.stats.writeErrors;
             logger.localRow(name, sessionBoot, header, onChange, row);
             checkStorage(before);
@@ -115,9 +113,25 @@ public final class CsvLogService {
         long before = logger.stats.writeErrors;
         logger.maintain(nowMs);
         checkStorage(before);
-        if (!exporting && nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
+        if (root != null && !exporting && nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
             lastTrimMs = nowMs;
             logger.trim(root, retentionBytes);
+        }
+    }
+
+    /** Only called for the app-specific linklog directories used by older builds. */
+    public int deleteLegacyLogs(java.util.List<File> folders) throws IOException {
+        synchronized (this) {
+            if (exporting) throw new IOException("Another metrics operation is running");
+            if (folders.contains(root)) throw new IOException("Cannot delete active logs");
+            exporting = true;
+        }
+        try {
+            return new MetricsArchive(folders, this).deleteLogs();
+        } finally {
+            synchronized (this) {
+                exporting = false;
+            }
         }
     }
 
@@ -130,7 +144,7 @@ public final class CsvLogService {
         java.util.List<File> snapshot;
         synchronized (this) {
             snapshot = new java.util.ArrayList<>(roots);
-            if (exporting) throw new IOException("Export already running");
+            if (exporting) throw new IOException("Another metrics operation is running");
             exporting = true;
         }
         try {
