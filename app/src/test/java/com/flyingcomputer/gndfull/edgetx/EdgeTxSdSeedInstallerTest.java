@@ -98,6 +98,32 @@ public class EdgeTxSdSeedInstallerTest {
         }
     }
 
+    @Test
+    public void unzip_marksTheFolderCompleteOnlyAtTheEnd() throws Exception {
+        File dest = folder.newFolder("sd");
+        byte[] zip = zipOf(
+                entry("edgetx.sdcard.version", "2.12.3\n"),
+                entry("RADIO/README.txt", "seed\n"),
+                entry("../evil", "x"));
+        try {
+            EdgeTxSdSeedInstaller.unzip(new ByteArrayInputStream(zip), dest);
+            throw new AssertionError("expected IOException");
+        } catch (java.io.IOException expected) {
+            // stands in for the app being killed while unpacking
+        }
+        assertTrue(new File(dest, "RADIO/README.txt").isFile());
+        assertFalse(EdgeTxSdSeedInstaller.isSeeded(dest));
+    }
+
+    @Test
+    public void hasRadioSettings_tellsAnSdFolderInUse() throws Exception {
+        File sd = folder.newFolder("sd");
+        assertFalse(EdgeTxSdSeedInstaller.hasRadioSettings(sd));
+        assertTrue(new File(sd, "RADIO").mkdirs());
+        writeUtf8(new File(sd, "RADIO/radio.yml"), "stickMode: 1\n");
+        assertTrue(EdgeTxSdSeedInstaller.hasRadioSettings(sd));
+    }
+
     private static void writeUtf8(File file, String body) throws Exception {
         try (FileOutputStream fos = new FileOutputStream(file)) {
             fos.write(body.getBytes(StandardCharsets.UTF_8));

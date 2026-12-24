@@ -3,6 +3,7 @@ package com.flyingcomputer.gndfull.edgetx;
 import android.content.Context;
 import android.os.Environment;
 import android.util.Log;
+import com.flyingcomputer.gndfull.ConfigZip;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.File;
@@ -28,6 +29,7 @@ public final class EdgeTxSdSeedInstaller {
     /** Under the storage root (AppStorage): Download/FlyingComputer/edgetx/sd. */
     static final String PERSIST_RELATIVE = "FlyingComputer/edgetx/sd";
     private static final String PRIVATE_RELATIVE = "edgetx/sd";
+    private static final String VERSION_FILE = "edgetx.sdcard.version";
 
     private EdgeTxSdSeedInstaller() {}
 
@@ -35,7 +37,9 @@ public final class EdgeTxSdSeedInstaller {
         File privateRoot = new File(context.getFilesDir(), PRIVATE_RELATIVE);
         File persistRoot = publicPersistRoot();
         File sdRoot = selectSdRoot(persistRoot, privateRoot);
-        if (!sdRoot.equals(privateRoot) && privateRoot.isDirectory()) {
+        // A config import the app was killed in: back to the files from before it.
+        ConfigZip.recover(sdRoot);
+        if (!sdRoot.equals(privateRoot) && privateRoot.isDirectory() && !hasRadioSettings(sdRoot)) {
             copyUserSettingsIfMissing(privateRoot, sdRoot);
         }
         if (isSeeded(sdRoot)) {
@@ -112,7 +116,7 @@ public final class EdgeTxSdSeedInstaller {
     }
 
     static boolean isSeeded(File sdRoot) {
-        File marker = new File(sdRoot, "edgetx.sdcard.version");
+        File marker = new File(sdRoot, VERSION_FILE);
         if (!marker.isFile()) {
             return false;
         }
@@ -126,9 +130,15 @@ public final class EdgeTxSdSeedInstaller {
         }
     }
 
+    /** An SD folder EdgeTX already uses. Copying into it again would bring back deleted models. */
+    static boolean hasRadioSettings(File sdRoot) {
+        return new File(sdRoot, "RADIO/radio.yml").isFile();
+    }
+
+    /** RADIO last: radio.yml there means the move from private storage is complete. */
     static void copyUserSettingsIfMissing(File fromRoot, File toRoot) throws IOException {
-        copyYamlTree(new File(fromRoot, "RADIO"), new File(toRoot, "RADIO"));
         copyYamlTree(new File(fromRoot, "MODELS"), new File(toRoot, "MODELS"));
+        copyYamlTree(new File(fromRoot, "RADIO"), new File(toRoot, "RADIO"));
     }
 
     static void copyYamlTree(File fromDir, File toDir) throws IOException {
@@ -156,6 +166,7 @@ public final class EdgeTxSdSeedInstaller {
 
     static void unzip(InputStream zipStream, File destDir) throws IOException {
         byte[] buffer = new byte[8192];
+        byte[] version = null;
         try (ZipInputStream zin = new ZipInputStream(new BufferedInputStream(zipStream))) {
             ZipEntry entry;
             while ((entry = zin.getNextEntry()) != null) {
@@ -164,6 +175,17 @@ public final class EdgeTxSdSeedInstaller {
                     if (!out.mkdirs() && !out.isDirectory()) {
                         throw new IOException("mkdir failed: " + out);
                     }
+                    zin.closeEntry();
+                    continue;
+                }
+                if (out.equals(new File(destDir, VERSION_FILE))) {
+                    // Written last: it marks the folder as complete (isSeeded).
+                    java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                    int n;
+                    while ((n = zin.read(buffer)) > 0) {
+                        bytes.write(buffer, 0, n);
+                    }
+                    version = bytes.toByteArray();
                     zin.closeEntry();
                     continue;
                 }
@@ -182,6 +204,11 @@ public final class EdgeTxSdSeedInstaller {
                     }
                 }
                 zin.closeEntry();
+            }
+        }
+        if (version != null) {
+            try (FileOutputStream fos = new FileOutputStream(new File(destDir, VERSION_FILE))) {
+                fos.write(version);
             }
         }
     }

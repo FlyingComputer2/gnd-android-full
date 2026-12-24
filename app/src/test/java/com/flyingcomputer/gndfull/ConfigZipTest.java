@@ -88,6 +88,64 @@ public class ConfigZipTest {
         } finally { ConfigZip.remove(parent); }
     }
 
+    private static int value(File f) throws IOException { return Files.readAllBytes(f.toPath())[0]; }
+
+    /** An Error skips the rollback, as a killed app does. Then also undo part of the moves by hand. */
+    @Test public void killedImportGoesBackAtTheNextStart() throws Exception {
+        for (int stop = 0; stop < 3; stop++) {
+            File parent = Files.createTempDirectory("killed").toFile();
+            try {
+                File sd = new File(parent, "sd");
+                File zip = new File(parent, "config.zip");
+                file(sd, "edgetx.sdcard.version", 1);
+                file(sd, "RADIO/radio.yml", 2);
+                file(sd, "MODELS/model1.yml", 3);
+                file(sd, "NEW/only-in-backup", 4);
+                ConfigZip.exportTo(sd, new Properties(), zip);
+                ConfigZip.remove(new File(sd, "NEW"));
+                file(sd, "RADIO/radio.yml", 7);
+                file(sd, "MODELS/model1.yml", 8);
+                file(sd, "MINE/keep", 9);
+                assertThrows(Error.class, () -> ConfigZip.restore(sd, zip, p -> {}, p -> {
+                    throw new Error("killed");
+                }));
+                assertEquals(2, value(new File(sd, "RADIO/radio.yml")));
+                File stage = parent.listFiles((d, n) -> n.startsWith(".gnd-stage-"))[0];
+                File old = parent.listFiles((d, n) -> n.startsWith(".gnd-before-"))[0];
+                if (stop > 0) { // killed before these were installed
+                    assertTrue(new File(sd, "NEW").renameTo(new File(stage, "NEW")));
+                    assertTrue(new File(sd, "RADIO").renameTo(new File(stage, "RADIO")));
+                }
+                if (stop > 1) { // killed before this one was moved away
+                    assertTrue(new File(old, "RADIO").renameTo(new File(sd, "RADIO")));
+                }
+                for (int i = 0; i < 2; i++) { // the second time there is nothing to do
+                    ConfigZip.recover(sd);
+                    assertEquals(7, value(new File(sd, "RADIO/radio.yml")));
+                    assertEquals(8, value(new File(sd, "MODELS/model1.yml")));
+                    assertEquals(9, value(new File(sd, "MINE/keep")));
+                    assertFalse(new File(sd, "NEW").exists());
+                    assertEquals(0, parent.listFiles((d, n) -> n.startsWith(".gnd-")).length);
+                }
+            } finally { ConfigZip.remove(parent); }
+        }
+    }
+
+    @Test public void finishedImportLeavesNothingBehind() throws Exception {
+        File parent = Files.createTempDirectory("done").toFile();
+        try {
+            File sd = new File(parent, "sd");
+            File zip = new File(parent, "config.zip");
+            file(sd, "edgetx.sdcard.version", 1);
+            File model = file(sd, "MODELS/model1.yml", 3);
+            ConfigZip.exportTo(sd, new Properties(), zip);
+            file(sd, "MODELS/model1.yml", 8);
+            ConfigZip.restore(sd, zip, p -> {}, p -> {});
+            assertEquals(3, value(model));
+            assertEquals(0, parent.listFiles((d, n) -> n.startsWith(".gnd-")).length);
+        } finally { ConfigZip.remove(parent); }
+    }
+
     @Test public void ratiosAndPriority() {
         assertEquals(4f/3, DisplayFit.aspect(720, 576, 16, 15, 0), 0.001f);
         assertEquals(9f/16, DisplayFit.aspect(1920, 1080, 1, 1, 90), 0.001f);

@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.zip.*;
 
 /** Portable GND preferences and the complete active simulator SD tree. */
-final class ConfigZip {
+public final class ConfigZip {
     private static final String META = "gnd.properties", SD = "edgetx/sd/";
     private static final long MAX = 2L << 30;
     private static final int COUNT = 50000;
@@ -215,6 +215,7 @@ final class ConfigZip {
     private static void install(File sd, File unpacked, Properties values, Apply apply,
             Progress progress) throws IOException {
         File parent = sd.getParentFile();
+        recover(sd); // one that failed earlier in this process
         File stage = Files.createTempDirectory(parent.toPath(), ".gnd-stage-").toFile();
         try {
             File version = new File(unpacked, "edgetx.sdcard.version");
@@ -233,28 +234,81 @@ final class ConfigZip {
             }
             progress.update("Applying configuration", -1, 0);
             File old = Files.createTempDirectory(parent.toPath(), ".gnd-before-").toFile();
-            List<File> installed = new ArrayList<>();
+            writeJournal(sd, stage, old, false);
             try {
                 for (File f : children(sd))
                     if (!keep.contains(f.getName())) move(f, new File(old, f.getName()));
-                for (File f : children(stage)) {
-                    File target = new File(sd, f.getName());
-                    move(f, target);
-                    installed.add(target);
-                }
+                for (File f : children(stage)) move(f, new File(sd, f.getName()));
                 apply.run(values);
+                writeJournal(sd, stage, old, true);
             } catch (IOException | RuntimeException failure) {
                 try {
-                    for (File f : installed) move(f, new File(stage, f.getName()));
-                    for (File f : children(old)) move(f, new File(sd, f.getName()));
+                    recover(sd);
                 } catch (IOException | RuntimeException rollback) {
                     throw new IOException("Recovery needed. Previous files at " + old, rollback);
                 }
                 throw failure;
             }
             progress.update("Finishing restore", -1, 0);
-            remove(old);
-        } finally { remove(stage); }
+            recover(sd);
+        } finally { if (!journal(sd).exists()) remove(stage); }
+    }
+
+    /**
+     * Beside the SD folder while an import moves files. It names the staged and the previous files,
+     * so a killed app can go back at the next start instead of running with half of each.
+     */
+    private static File journal(File sd) { return new File(sd.getParentFile(), ".gnd-restore"); }
+
+    private static void writeJournal(File sd, File stage, File old, boolean done) throws IOException {
+        Properties p = new Properties();
+        p.setProperty("stage", stage.getName());
+        p.setProperty("old", old.getName());
+        p.setProperty("done", Boolean.toString(done));
+        // The names being installed; one still in stage has not been installed yet.
+        if (!done) p.setProperty("new", String.join("/", stage.list() == null ? new String[0] : stage.list()));
+        File tmp = new File(sd.getParentFile(), ".gnd-restore.tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            p.store(out, null);
+            out.getFD().sync();
+        }
+        Files.move(tmp.toPath(), journal(sd).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /**
+     * Finishes an interrupted import: undone when it was still moving files, cleaned up when it was
+     * complete. Call before EdgeTX opens the folder. Safe to repeat; nothing to do without a journal.
+     */
+    public static void recover(File sd) throws IOException {
+        File journal = journal(sd);
+        if (!journal.isFile()) return;
+        Properties p = new Properties();
+        try (InputStream in = new FileInputStream(journal)) { p.load(in); }
+        File stage = sibling(sd, p.getProperty("stage"), ".gnd-stage-");
+        File old = sibling(sd, p.getProperty("old"), ".gnd-before-");
+        if (!"true".equals(p.getProperty("done"))) {
+            for (String name : p.getProperty("new", "").split("/")) {
+                // Gone from stage: installed. Not there before the import: goes again.
+                if (!name.isEmpty() && !name.equals(".") && !name.equals("..") && !new File(stage, name).exists() && !new File(old, name).exists())
+                    remove(new File(sd, name));
+            }
+            if (old.isDirectory()) {
+                for (File f : children(old)) {
+                    File target = new File(sd, f.getName());
+                    remove(target);
+                    move(f, target);
+                }
+            }
+        }
+        remove(old);
+        remove(stage);
+        if (!journal.delete()) throw new IOException("Cannot finish configuration recovery");
+    }
+
+    private static File sibling(File sd, String name, String prefix) throws IOException {
+        if (name == null || !name.startsWith(prefix) || name.contains("/"))
+            throw new IOException("Damaged configuration recovery file");
+        return new File(sd.getParentFile(), name);
     }
 
     static void remove(File file) {
