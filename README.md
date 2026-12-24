@@ -10,6 +10,8 @@ stretching. Video uses the decoded crop and pixel aspect ratio, defaulting to 16
 
 ## Configuration backup and restore
 
+[TX16S sample configuration and import instructions](samples/tx16s/)
+
 Park and disarm before using **☰ → Export config** or **Import config**. Confirm PWR off
 to flush EdgeTX, then use the Android picker. Save outside the active SD tree. The ZIP contains the
 entire mounted EdgeTX SD tree, switch layout, logging choices and screen priority. GND metrics,
