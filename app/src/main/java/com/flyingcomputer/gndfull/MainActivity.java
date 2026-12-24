@@ -81,6 +81,26 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private FrameLayout lcdFrame;
     private static final int CONFIG_SAVE = 43, CONFIG_OPEN = 44;
     private int videoHeightCli;
+    private int stickMm;
+
+    private String physicalSize() {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        float mm = ControlLayout.pixelsPerMm(dm.xdpi, dm.ydpi, dm.density);
+        return "Estimated screen " + Math.round(dm.widthPixels / mm) + " × "
+                + Math.round(dm.heightPixels / mm) + " mm · sticks " + stickMm + " mm";
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        // Cancel active pointers before relocating controls; preserve held throttle semantics.
+        long now = android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent cancel = android.view.MotionEvent.obtain(
+                now, now, android.view.MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
+        try { getWindow().getDecorView().dispatchTouchEvent(cancel); }
+        finally { cancel.recycle(); }
+        super.onConfigurationChanged(config);
+        getWindow().getDecorView().requestApplyInsets();
+    }
     /** RC, CLI or FILES; anything but RC keeps driving blocked. */
     private DrivingMode activeMode = DrivingMode.RC;
     /** Device id with a permission request in flight (no repeat prompts), or -1. */
@@ -215,39 +235,63 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         int barH = Math.round(density * 28f);
         int navKeyH = Math.round(density * 40f);
         int switchH = (int) (density * 34);
-        int fixedHeight = barH + navKeyH + 4 * padV + 2 * switchH;
+        int header = barH + padV * 2;
+        int keys = navKeyH + padV * 2;
         videoFirst = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("video_first", true);
-        LinearLayout root = new LinearLayout(this) {
+        LinearLayout topBar = new LinearLayout(this);
+        LinearLayout lcdNav = new LinearLayout(this);
+        SwitchStripView upper = new SwitchStripView(this, null);
+        SwitchStripView lower = new SwitchStripView(this, null);
+        StickClusterView left = buildStickCluster(true);
+        StickClusterView right = buildStickCluster(false);
+        FrameLayout root = new FrameLayout(this) {
+            private void place(View view, ControlLayout.Box box) {
+                LayoutParams lp = (LayoutParams) view.getLayoutParams();
+                lp.gravity = Gravity.LEFT | Gravity.TOP;
+                lp.leftMargin = box.x();
+                lp.topMargin = header + box.y();
+                lp.width = Math.max(1, box.w());
+                lp.height = Math.max(1, box.h());
+            }
+
             @Override protected void onMeasure(int ws, int hs) {
-                int w = View.MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
-                int h = View.MeasureSpec.getSize(hs) - getPaddingTop() - getPaddingBottom();
-                if (w > 0 && h > 0 && lcdFrame != null) {
-                    int free = Math.max(2, h - fixedHeight);
+                int w = MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
+                int h = MeasureSpec.getSize(hs) - getPaddingTop() - getPaddingBottom() - header;
+                if (w > 0 && h > 0) {
                     boolean rc = activeMode == DrivingMode.RC;
-                    DisplayFit fit = new DisplayFit(w, rc ? DisplayFit.panelBudget(w, free) : videoHeightCli,
-                            videoAspect, videoFirst, rc);
-                    videoPane.getLayoutParams().height = fit.videoHeight;
-                    videoSurface.getLayoutParams().height = fit.videoHeight;
-                    videoSurface.getLayoutParams().width = fit.videoWidth;
-                    lcdFrame.getLayoutParams().height = fit.lcdHeight;
-                    // Force the nested LCD row to remeasure on stream format changes.
-                    ((View) lcdFrame.getParent()).getLayoutParams().height =
-                            fit.lcdHeight + navKeyH + 2 * padV;
-                    lcdPreview.setVisibility(rc && videoFirst && !fit.bothFull ? VISIBLE : GONE);
-                    videoPane.setClickable(rc && !videoFirst && !fit.bothFull);
-                    int osdSize = rc && (videoFirst || fit.bothFull) ? 12 : 9;
-                    if (osdSize != lastOsdSize) {
-                        osd.setTextSize(osdSize);
-                        lastOsdSize = osdSize;
+                    boolean full = false;
+                    if (rc) {
+                        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+                        float mm = ControlLayout.pixelsPerMm(dm.xdpi, dm.ydpi, dm.density);
+                        ControlLayout fit = new ControlLayout(w, h, keys, switchH, mm, videoAspect, videoFirst);
+                        place(videoPane, fit.video);
+                        place(lcdFrame, fit.lcd);
+                        place(lcdNav, fit.nav);
+                        place(upper, fit.upper);
+                        place(lower, fit.lower);
+                        place(left, fit.left);
+                        place(right, fit.right);
+                        full = fit.bothFull;
+                        stickMm = Math.round(fit.left.w() / mm);
+                    } else {
+                        DisplayFit fit = new DisplayFit(w, Math.min(h / 3, videoHeightCli), videoAspect, true, false);
+                        place(videoPane, new ControlLayout.Box((w - fit.videoWidth) / 2, 0, fit.videoWidth, fit.videoHeight));
+                        place(activeMode == DrivingMode.CLI ? cliView : filesView,
+                                new ControlLayout.Box(0, fit.videoHeight, w, h - fit.videoHeight));
+                    }
+                    lcdPreview.setVisibility(rc && videoFirst && !full ? VISIBLE : GONE);
+                    videoPane.setClickable(rc && !videoFirst && !full);
+                    int size = rc && (videoFirst || full) ? 12 : 9;
+                    if (size != lastOsdSize) {
+                        osd.setTextSize(size);
+                        lastOsdSize = size;
                     }
                 }
                 super.onMeasure(ws, hs);
             }
         };
-        root.setOrientation(LinearLayout.VERTICAL);
+        root.setMotionEventSplittingEnabled(true);
         root.setBackgroundColor(0xffeef1f3);
-
-        LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(padH, padV, padH, padV);
@@ -317,13 +361,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 menu,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, barH));
-        root.addView(
-                topBar,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, barH + padV * 2));
-
+        root.addView(topBar, new FrameLayout.LayoutParams(-1, header));
         videoPane = new FrameLayout(this);
-        int videoHeight = 1;
         videoPane.setBackgroundColor(0xff080b0f);
         videoPane.setOnClickListener(v -> {
             if (!videoFirst && activeMode == DrivingMode.RC) prioritizeVideo(true);
@@ -334,7 +373,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         videoPane.addView(
                 videoSurface,
                 new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, videoHeight, Gravity.CENTER));
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         osd = new TextView(this);
         // Green bold monospace on a darkened box: readable over any video, columns line up.
         osd.setTextColor(0xff39ff6a);
@@ -351,13 +390,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.START | Gravity.TOP));
-        root.addView(
-                videoPane,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, videoHeight));
-
-        LinearLayout lcdPane = new LinearLayout(this);
-        lcdPane.setOrientation(LinearLayout.VERTICAL);
+        root.addView(videoPane);
         lcdView = new EdgeTxLcdView(this, null);
         lcdView.bind(control.adapter());
         edgeTxUi.wireLcdTouch(lcdView);
@@ -367,76 +400,32 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         lcdPreview.setContentDescription("Enlarge EdgeTX");
         lcdPreview.setOnClickListener(v -> prioritizeVideo(false));
         lcdFrame.addView(lcdPreview, new FrameLayout.LayoutParams(-1, -1));
-        lcdPane.addView(lcdFrame, new LinearLayout.LayoutParams(-1, 1));
+        root.addView(lcdFrame);
         refreshPriority();
-        LinearLayout lcdNav = new LinearLayout(this);
         lcdNav.setOrientation(LinearLayout.HORIZONTAL);
         lcdNav.setPadding(padH, padV, padH, padV);
         lcdNav.setBackgroundColor(0xffe7edf0);
         edgeTxUi.wireNavKeys(lcdNav, navKeyH);
-        lcdPane.addView(
-                lcdNav,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, navKeyH + padV * 2));
-        rcViews.add(lcdPane);
-        root.addView(
-                lcdPane,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        SwitchStripView upper = new SwitchStripView(this, null);
         edgeTxUi.wireSwitchRow(upper, 0);
-        rcViews.add(upper);
-        root.addView(
-                upper,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        switchH));
-
-        SwitchStripView lower = new SwitchStripView(this, null);
         edgeTxUi.wireSwitchRow(lower, 1);
-        // Saved slot layout (Menu → Switches); also publishes the initial switch state.
         edgeTxUi.setSwitchConfig(SwitchConfigDialog.load(this));
-        rcViews.add(lower);
-        root.addView(
-                lower,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        switchH));
-
-        LinearLayout gimbals = new LinearLayout(this);
-        gimbals.setOrientation(LinearLayout.HORIZONTAL);
-        gimbals.addView(
-                buildStickCluster(true),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        gimbals.addView(
-                buildStickCluster(false),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        rcViews.add(gimbals);
-        root.addView(
-                gimbals,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        rcViews.add(lcdFrame);
+        for (View view : new View[]{lcdNav, upper, lower, left, right}) {
+            rcViews.add(view);
+            root.addView(view);
+        }
 
         cliView = new CliView(this);
         // Consoles over the ground USB link (channel 4), not IP.
         cliView.setLink(usbSession.cliUsb());
         cliView.setRcLink(usbSession.rcUsb());
         cliView.setVisibility(View.GONE);
-        root.addView(
-                cliView,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
+        root.addView(cliView);
         filesView = new FilesView(this);
         // Rover files over the same udpfs console as the CLI's "rov fs".
         filesView.setConsole(cliView.fs(), this::pickUpload);
         filesView.setVisibility(View.GONE);
-        root.addView(
-                filesView,
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
+        root.addView(filesView);
         setContentView(root);
         applySystemBarInsets(root);
         Log.i(
@@ -527,7 +516,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 (v, insets) -> {
                     int top = insets.getSystemWindowInsetTop();
                     int bottom = insets.getSystemWindowInsetBottom();
-                    v.setPadding(0, top, 0, bottom);
+                    v.setPadding(insets.getSystemWindowInsetLeft(), top, insets.getSystemWindowInsetRight(), bottom);
                     return insets;
                 });
         root.requestApplyInsets();
@@ -633,6 +622,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                                 + "; rov vs 5092, rov l3 2410, gnd l3 2400, rov fs 2440 on the ground).\n"
                                 + "EdgeTX: "
                                 + control.adapter().status().detail()
+                                + "\n" + physicalSize()
                                 + "\nFiles: "
                                 + AppStorage.root(this).getAbsolutePath()
                                 + " (edgetx/sd, scp)"

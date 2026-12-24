@@ -16,8 +16,8 @@ android {
         applicationId 'com.flyingcomputer.gndfull'
         minSdk 26
         targetSdk 35
-        versionCode 48
-        versionName '0.1.48-restore'
+        versionCode 49
+        versionName '0.1.49-split-controls'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {
             cmake {

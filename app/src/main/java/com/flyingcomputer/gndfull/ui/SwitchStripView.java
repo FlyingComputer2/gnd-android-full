@@ -56,7 +56,6 @@ public final class SwitchStripView extends View {
         float cell = getWidth() / (float) TILES;
         float h = getHeight();
         text.setTextSize(h * 0.42f);
-        float baseline = h / 2f - (text.descent() + text.ascent()) / 2f;
         for (int i = 0; i < TILES; i++) {
             SwitchSlot s = slots[i];
             if (s == null) {
@@ -75,8 +74,14 @@ public final class SwitchStripView extends View {
                 canvas.drawRect(left + 6, h - 9, left + 6 + (cell - 12) * frac, h - 5, fill);
             }
             canvas.drawRect(left + 4, 4, left + cell - 4, h - 4, box);
-            canvas.drawText(
-                    s.label() + "  " + s.positionText(positions[i]), left + cell / 2f, baseline, text);
+            String title = s.label() + "  " + s.positionText(positions[i]);
+            text.setTextSize(h * 0.42f);
+            float width = text.measureText(title);
+            if (width > cell - 14) {
+                text.setTextSize(Math.max(1f, text.getTextSize() * (cell - 14) / width));
+            }
+            canvas.drawText(title, left + cell / 2f,
+                    h / 2f - (text.descent() + text.ascent()) / 2f, text);
         }
     }
 
