@@ -131,6 +131,39 @@ public class ConfigZipTest {
         }
     }
 
+    /** The recovery itself is killed after any of its steps; the next start still has the files. */
+    @Test public void killedRecoveryCanBeRepeated() throws Exception {
+        boolean finished = false;
+        for (int stop = 1; !finished; stop++) {
+            File parent = Files.createTempDirectory("rekilled").toFile();
+            try {
+                File sd = new File(parent, "sd");
+                File zip = new File(parent, "config.zip");
+                file(sd, "edgetx.sdcard.version", 1);
+                file(sd, "RADIO/radio.yml", 2);
+                file(sd, "MODELS/model1.yml", 3);
+                file(sd, "NEW/only-in-backup", 4);
+                ConfigZip.exportTo(sd, new Properties(), zip);
+                ConfigZip.remove(new File(sd, "NEW"));
+                file(sd, "RADIO/radio.yml", 7);
+                file(sd, "MODELS/model1.yml", 8);
+                assertThrows(Error.class, () -> ConfigZip.restore(sd, zip, p -> {}, p -> {
+                    throw new Error("killed");
+                }));
+                int[] left = {stop};
+                try {
+                    ConfigZip.recover(sd, () -> { if (--left[0] == 0) throw new Error("killed again"); });
+                    finished = true;
+                } catch (Error killed) { assertEquals("killed again", killed.getMessage()); }
+                ConfigZip.recover(sd);
+                assertEquals("stop " + stop, 7, value(new File(sd, "RADIO/radio.yml")));
+                assertEquals("stop " + stop, 8, value(new File(sd, "MODELS/model1.yml")));
+                assertFalse(new File(sd, "NEW").exists());
+                assertEquals(0, parent.listFiles((d, n) -> n.startsWith(".gnd-")).length);
+            } finally { ConfigZip.remove(parent); }
+        }
+    }
+
     @Test public void finishedImportLeavesNothingBehind() throws Exception {
         File parent = Files.createTempDirectory("done").toFile();
         try {

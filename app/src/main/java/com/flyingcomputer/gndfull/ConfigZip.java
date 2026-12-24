@@ -267,6 +267,11 @@ public final class ConfigZip {
         p.setProperty("done", Boolean.toString(done));
         // The names being installed; one still in stage has not been installed yet.
         if (!done) p.setProperty("new", String.join("/", stage.list() == null ? new String[0] : stage.list()));
+        storeJournal(sd, p);
+    }
+
+    /** Replaces the journal in one step: a kill leaves the previous one or this one. */
+    private static void storeJournal(File sd, Properties p) throws IOException {
         File tmp = new File(sd.getParentFile(), ".gnd-restore.tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             p.store(out, null);
@@ -279,7 +284,10 @@ public final class ConfigZip {
      * Finishes an interrupted import: undone when it was still moving files, cleaned up when it was
      * complete. Call before EdgeTX opens the folder. Safe to repeat; nothing to do without a journal.
      */
-    public static void recover(File sd) throws IOException {
+    public static void recover(File sd) throws IOException { recover(sd, () -> {}); }
+
+    /** {@code step} runs after each change on disk; tests stop there, as a kill would. */
+    static void recover(File sd, Runnable step) throws IOException {
         File journal = journal(sd);
         if (!journal.isFile()) return;
         Properties p = new Properties();
@@ -291,17 +299,27 @@ public final class ConfigZip {
                 // Gone from stage: installed. Not there before the import: goes again.
                 if (!name.isEmpty() && !name.equals(".") && !name.equals("..") && !new File(stage, name).exists() && !new File(old, name).exists())
                     remove(new File(sd, name));
+                step.run();
             }
+            // Before the previous files go back: from here on, a name in neither stage nor old may
+            // be a restored one, and a repeat must not take it for an installed one.
+            p.remove("new");
+            storeJournal(sd, p);
+            step.run();
             if (old.isDirectory()) {
                 for (File f : children(old)) {
                     File target = new File(sd, f.getName());
                     remove(target);
+                    step.run();
                     move(f, target);
+                    step.run();
                 }
             }
         }
         remove(old);
+        step.run();
         remove(stage);
+        step.run();
         if (!journal.delete()) throw new IOException("Cannot finish configuration recovery");
     }
 
