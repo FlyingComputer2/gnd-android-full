@@ -2,6 +2,15 @@
 
 Android ground station with on-device EdgeTX UI, virtual gimbals/switches, and USB rover video from the ground P4. This repository implements **milestone 0 / touch-display prototype scaffolding** described in the planning docs under [`../aidocs/gnd-android-full/`](../aidocs/gnd-android-full/).
 
+## Split controls
+
+Enable Android auto-rotate for landscape. The two sticks sit near opposite bottom edges,
+with the smaller screen over the left stick, switches over the right, and the priority display
+and navigation keys in the center. Tap the preview to swap. Stick size targets 36 mm, reduced
+to fit smaller windows. The menu shows estimated physical dimensions based on reported DPI
+with a density fallback. Rotation cancels active touches and preserves held throttle.
+Rotate only with the rover disarmed.
+
 ## Display priority
 
 Both panels use full width when they fit, with direct LCD touch. When space is limited, video starts large. Tap the smaller EdgeTX display to enlarge it, then tap the video to swap back.

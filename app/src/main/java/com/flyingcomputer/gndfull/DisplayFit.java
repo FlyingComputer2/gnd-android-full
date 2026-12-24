@@ -17,7 +17,7 @@ final class DisplayFit {
         bothFull = rc && fullVideo + fullLcd <= available;
         int primary = videoFirst ? fullVideo : fullLcd;
         int secondary = videoFirst ? fullLcd : fullVideo;
-        int big = bothFull ? primary : Math.min(primary, Math.max(1, Math.round(available * 0.70f)));
+        int big = bothFull ? primary : Math.min(primary, Math.max(1, Math.round(available * 0.80f)));
         int small = Math.min(Math.max(1, available - big), secondary);
         videoHeight = rc ? (videoFirst ? big : small) : Math.max(1, Math.min(available, fullVideo));
         videoWidth = videoHeight == fullVideo ? width : Math.max(1, Math.min(width, Math.round(videoHeight * aspect)));
