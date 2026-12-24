@@ -156,6 +156,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
         control = GndFullApp.from(this).control();
+        control.setInteractive(false);
         EdgeTxAdapter edgeTx = control.adapter();
         edgeTxUi = new EdgeTxUiWire(control);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -419,12 +420,34 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         return cluster;
     }
 
+    private boolean resumed;
+
+    private void updateRadioService() {
+        Intent service = new Intent(this, RadioSessionService.class);
+        try {
+            if (control.radioPowered()) startForegroundService(service);
+            else stopService(service);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot change radio foreground service", e);
+            showStatus("Background radio unavailable");
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (control != null) control.setInteractive(resumed && focused);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         GndFullApp.from(this).refreshMetricsStorage();
         if (control != null) {
+            resumed = true;
+            control.setInteractive(hasWindowFocus());
             control.setForeground(true);
+            updateRadioService();
             updatePowerButton();
             if (lcdView != null) {
                 lcdView.setRadioPowered(control.radioPowered());
@@ -435,6 +458,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onPause() {
         if (control != null) {
+            resumed = false;
+            control.setInteractive(false);
             control.setForeground(false);
         }
         super.onPause();
@@ -700,6 +725,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private void toggleRadioPower() {
         try {
             control.setRadioPower(!control.radioPowered());
+            updateRadioService();
             updatePowerButton();
             if (lcdView != null) {
                 lcdView.setRadioPowered(control.radioPowered());
