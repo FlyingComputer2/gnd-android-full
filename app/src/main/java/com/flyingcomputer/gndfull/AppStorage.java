@@ -57,15 +57,17 @@ public final class AppStorage {
         if (!dir.mkdirs() && !dir.isDirectory()) {
             return false;
         }
-        File probe = new File(dir, ".gndfull-write-test");
-        try (FileOutputStream fos = new FileOutputStream(probe)) {
-            fos.write('x');
-        } catch (IOException e) {
+        File probe = null;
+        try {
+            probe = File.createTempFile(".gndfull-", ".tmp", dir);
+            try (FileOutputStream fos = new FileOutputStream(probe)) {
+                fos.write('x');
+            }
+            return true;
+        } catch (IOException | SecurityException e) {
             return false;
+        } finally {
+            if (probe != null) probe.delete();
         }
-        if (!probe.delete()) {
-            probe.deleteOnExit();
-        }
-        return true;
     }
 }

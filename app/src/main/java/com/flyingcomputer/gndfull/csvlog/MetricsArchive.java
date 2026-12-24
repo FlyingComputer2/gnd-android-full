@@ -31,8 +31,12 @@ final class MetricsArchive {
         return files;
     }
 
-    MetricsArchive(File root, Object writerLock) throws IOException {
-        if (!root.exists()) return;
+    MetricsArchive(Iterable<File> roots, Object writerLock) throws IOException {
+        for (File root : roots) addRoot(root, writerLock);
+    }
+
+    private void addRoot(File root, Object writerLock) throws IOException {
+        if (Files.isSymbolicLink(root.toPath()) || !root.exists()) return;
         for (File session : children(root)) {
             if (!session.getName().matches("[0-9]{8}-[0-9]{6}")
                     || !session.isDirectory() || Files.isSymbolicLink(session.toPath())) continue;
@@ -56,9 +60,13 @@ final class MetricsArchive {
         if (out == null) throw new IOException("Cannot open destination");
         try (ZipOutputStream zip = new ZipOutputStream(new BufferedOutputStream(out, buffer.length))) {
             zip.setLevel(1);
+            java.util.Set<String> names = new java.util.HashSet<>();
             for (Part part : parts) {
                 File file = part.file;
-                ZipEntry entry = new ZipEntry(file.getParentFile().getName() + "/" + file.getName());
+                String path = file.getParentFile().getName() + "/" + file.getName();
+                String unique = path;
+                for (int i = 2; !names.add(unique); i++) unique = "storage-" + i + "/" + path;
+                ZipEntry entry = new ZipEntry(unique);
                 entry.setTime(file.lastModified());
                 zip.putNextEntry(entry);
                 try (FileInputStream input = new FileInputStream(file)) {

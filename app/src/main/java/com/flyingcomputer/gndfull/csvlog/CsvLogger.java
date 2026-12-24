@@ -1,6 +1,6 @@
 package com.flyingcomputer.gndfull.csvlog;
 
-// Copy of csv-logger android/src/main/java/csvlogger/CsvLogger.java (keep identical apart from the package).
+// Adapted from csv-logger for live storage changes and shared folder retention.
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -56,7 +56,13 @@ public final class CsvLogger implements AutoCloseable {
         }
     }
 
-    private final File dir;
+    private File dir;
+
+    // Keep stream headers and on-change state when switching storage mid-session.
+    void changeDirectory(File next) {
+        for (Stream st : streams.values()) closeFile(st);
+        dir = next;
+    }
     private final Map<String, Stream> streams = new HashMap<>();
     private final Map<String, Integer> maxLinesByName = new HashMap<>();
     private final Map<String, Long> maxBytesByName = new HashMap<>();
@@ -112,6 +118,10 @@ public final class CsvLogger implements AutoCloseable {
         }
         final String device = prefix.substring(0, firstDot);
         final String name = prefix.substring(firstDot + 1, lastDot);
+        if (device.contains("/") || name.contains("/") || device.contains("\\") || name.contains("\\")) {
+            stats.badDatagrams++;
+            return;
+        }
         Stream st = streams.get(prefix);
         if (st == null) {
             closeOlderBoots(device, name, boot);
@@ -295,7 +305,7 @@ public final class CsvLogger implements AutoCloseable {
      */
     public int trim(File root, long maxBytes) {
         final List<File> files = new ArrayList<>();
-        collect(root, files);
+        collect(root, files, true);
         long total = 0;
         for (File f : files) {
             total += f.length();
@@ -327,15 +337,17 @@ public final class CsvLogger implements AutoCloseable {
         return false;
     }
 
-    private static void collect(File root, List<File> out) {
+    private static void collect(File root, List<File> out, boolean top) {
+        if (java.nio.file.Files.isSymbolicLink(root.toPath())) return;
         final File[] list = root.listFiles();
         if (list == null) {
             return;
         }
         for (File f : list) {
-            if (f.isDirectory()) {
-                collect(f, out);
-            } else if (f.getName().contains(".log.")) {
+            if (java.nio.file.Files.isSymbolicLink(f.toPath())) continue;
+            if (top && f.isDirectory() && (!root.getName().equals("linklog") || f.getName().matches("[0-9]{8}-[0-9]{6}"))) {
+                collect(f, out, false);
+            } else if ((!top || !root.getName().equals("linklog")) && f.isFile() && f.getName().matches(".+\\.-?[0-9]+\\.log\\.[0-9]+")) {
                 out.add(f);
             }
         }
