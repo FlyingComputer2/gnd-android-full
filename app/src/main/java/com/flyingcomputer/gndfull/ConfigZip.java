@@ -10,6 +10,11 @@ final class ConfigZip {
     private static final String META = "gnd.properties", SD = "edgetx/sd/";
     private static final long MAX = 2L << 30;
     private static final int COUNT = 50000;
+    interface Progress {
+        void update(String stage, int done, int total) throws IOException;
+    }
+    private static final Progress SILENT = (stage, done, total) -> {};
+
     interface Apply { void run(Properties values) throws IOException; }
 
     private static File[] children(File dir) throws IOException {
@@ -40,6 +45,7 @@ final class ConfigZip {
             int n;
             long size = 0;
             while ((n = in.read(buffer)) != -1) {
+                if (n == 0) throw new IOException("No data returned by file provider");
                 size += n;
                 bytes += n;
                 if (bytes > MAX || (expected != null && size > expected.getSize()))
@@ -84,16 +90,32 @@ final class ConfigZip {
     }
 
     static void receive(InputStream in, File archive) throws IOException {
-        try (OutputStream out = new FileOutputStream(archive)) { new Budget().copy(in, out, null); }
+        receive(in, archive, SILENT);
     }
 
-    private static Properties extract(File archive, File stage) throws IOException {
+    static void receive(InputStream in, File archive, Progress progress) throws IOException {
+        byte[] bytes = new byte[65536];
+        long count = 0;
+        try (OutputStream out = new FileOutputStream(archive)) {
+            int n;
+            while ((n = in.read(bytes)) != -1) {
+                if (n == 0) throw new IOException("No data returned by file provider");
+                count += n;
+                if (count > MAX) throw new IOException("Backup exceeds size limit");
+                progress.update("Reading ZIP (KiB)", (int)(count / 1024), 0);
+                out.write(bytes, 0, n);
+            }
+        }
+    }
+
+    private static Properties extract(File archive, File stage, Progress progress) throws IOException {
         Budget b = new Budget();
         Properties p = new Properties();
         Set<String> seen = new HashSet<>();
         try (ZipFile zip = new ZipFile(archive)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
+                progress.update("Checking ZIP", seen.size() + 1, zip.size());
                 ZipEntry e = entries.nextElement();
                 String name = e.getName();
                 if (!seen.add(name)) throw new IOException("Duplicate ZIP entry");
@@ -136,21 +158,85 @@ final class ConfigZip {
 
     // Preserve the SD root itself: it is mounted by the live WASM instance.
     static void restore(File sd, File archive, Apply validate, Apply apply) throws IOException {
+        restore(sd, archive, validate, apply, SILENT);
+    }
+
+    // Compare the exact contents, including empty directories and extra files.
+    private static final class Compare {
+        final byte[] a = new byte[65536], b = new byte[65536];
+        final Progress progress;
+        int checked;
+        Compare(Progress progress) { this.progress = progress; }
+
+        boolean same(File source, File live, int total) throws IOException {
+            progress.update("Comparing EdgeTX", ++checked, total);
+            if (Files.isSymbolicLink(live.toPath())) return false;
+            if (source.isDirectory()) {
+                if (!live.isDirectory()) return false;
+                File[] entries = children(source);
+                if (entries.length != children(live).length) return false;
+                for (File f : entries)
+                    if (!same(f, new File(live, f.getName()), total)) return false;
+                return true;
+            }
+            if (!live.isFile() || source.length() != live.length()) return false;
+            try (InputStream x = new FileInputStream(source);
+                 DataInputStream y = new DataInputStream(new FileInputStream(live))) {
+                int n;
+                while ((n = x.read(a)) != -1) {
+                    y.readFully(b, 0, n);
+                    for (int i = 0; i < n; i++) if (a[i] != b[i]) return false;
+                }
+                return y.read() == -1;
+            }
+        }
+    }
+
+    private static void stageCopy(File src, File dst, Progress progress) throws IOException {
+        progress.update("Preparing " + src.getName(), 0, 0);
+        if (src.isDirectory()) {
+            if (!dst.mkdir()) throw new IOException("Cannot create EdgeTX staging folder");
+            for (File child : children(src)) stageCopy(child, new File(dst, child.getName()), progress);
+        } else {
+            Files.copy(src.toPath(), dst.toPath());
+        }
+    }
+
+    static void restore(File sd, File archive, Apply validate, Apply apply, Progress progress) throws IOException {
+        // Inflate into the app cache. Avoid thousands of create/delete calls on shared storage.
+        File unpacked = Files.createTempDirectory(archive.getParentFile().toPath(), "gnd-unpack-").toFile();
+        try {
+            Properties values = extract(archive, unpacked, progress);
+            validate.run(values);
+            install(sd, unpacked, values, apply, progress);
+        } finally { remove(unpacked); }
+    }
+
+    private static void install(File sd, File unpacked, Properties values, Apply apply,
+            Progress progress) throws IOException {
         File parent = sd.getParentFile();
         File stage = Files.createTempDirectory(parent.toPath(), ".gnd-stage-").toFile();
         try {
-            Properties values = extract(archive, stage);
-            validate.run(values);
-            File version = new File(stage, "edgetx.sdcard.version");
+            File version = new File(unpacked, "edgetx.sdcard.version");
             if (version.length() > 256 || !Arrays.equals(Files.readAllBytes(version.toPath()),
                     Files.readAllBytes(new File(sd, "edgetx.sdcard.version").toPath())))
                 throw new IOException("EdgeTX SD versions differ");
-            if (new File(sd, "RADIO/radio.yml").isFile() && new File(stage, "RADIO/radio.yml").length() == 0)
+            if (new File(sd, "RADIO/radio.yml").isFile() && new File(unpacked, "RADIO/radio.yml").length() == 0)
                 throw new IOException("Missing EdgeTX radio settings");
+            Compare comparison = new Compare(progress);
+            Set<String> keep = new HashSet<>();
+            int total = Integer.parseInt(values.getProperty("entries"));
+            for (File child : children(unpacked)) {
+                File live = new File(sd, child.getName());
+                if (comparison.same(child, live, total)) keep.add(child.getName());
+                else stageCopy(child, new File(stage, child.getName()), progress);
+            }
+            progress.update("Applying configuration", -1, 0);
             File old = Files.createTempDirectory(parent.toPath(), ".gnd-before-").toFile();
             List<File> installed = new ArrayList<>();
             try {
-                for (File f : children(sd)) move(f, new File(old, f.getName()));
+                for (File f : children(sd))
+                    if (!keep.contains(f.getName())) move(f, new File(old, f.getName()));
                 for (File f : children(stage)) {
                     File target = new File(sd, f.getName());
                     move(f, target);
@@ -166,6 +252,7 @@ final class ConfigZip {
                 }
                 throw failure;
             }
+            progress.update("Finishing restore", -1, 0);
             remove(old);
         } finally { remove(stage); }
     }
