@@ -20,9 +20,15 @@ import java.util.concurrent.*;
  */
 public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
     static { System.loadLibrary("gndfull_receiver"); }
-    private final MediaCodec decoder;
-    private final Thread output;
-    private volatile boolean running=true;
+    private static final String TAG="RoverVideo";
+    /** Wait this long before creating a decoder again after one failed. */
+    private static final long RETRY_NANOS=1_000_000_000L;
+    private final Surface surface;
+    private final java.util.function.Consumer<Float> onAspect;
+    // Replaced after an error, on the feed path; null while there is none. Guarded by this.
+    private Decoder decoder;
+    private long failedNanos;
+    private boolean running=true;
     private long nativeHandle;
     private boolean needKey=true;
     private long lastPts;
@@ -61,26 +67,64 @@ public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
             java.util.function.Consumer<Float> onAspect) throws Exception {
         this.metrics = metrics;
         this.clock = clock;
-        MediaFormat format=MediaFormat.createVideoFormat("video/avc",1920,1080);
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,4*1024*1024);
-        if(Build.VERSION.SDK_INT>=30) format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
-        decoder=MediaCodec.createDecoderByType("video/avc");
-        decoder.configure(format,surface,null,0); decoder.start();
+        this.surface = surface;
+        this.onAspect = onAspect;
         nativeHandle=nativeCreate();
         if(nativeHandle==0) throw new IllegalStateException("native receiver allocation failed");
-        output=new Thread(()->{
+        // Without a decoder the session still connects: RC does not depend on video.
+        startDecoder();
+    }
+
+    /** One MediaCodec and the thread that shows its frames. */
+    private final class Decoder {
+        final MediaCodec codec;
+        final Thread output;
+        volatile boolean active=true, failed;
+        Decoder() throws java.io.IOException {
+            MediaFormat format=MediaFormat.createVideoFormat("video/avc",1920,1080);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,4*1024*1024);
+            if(Build.VERSION.SDK_INT>=30) format.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
+            codec=MediaCodec.createDecoderByType("video/avc");
+            try { codec.configure(format,surface,null,0); codec.start(); }
+            catch(RuntimeException e) { codec.release(); throw e; } // a leaked codec is never given back
+            output=new Thread(this::show,"video-display");
+            output.start();
+        }
+        private void show() {
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
-            while(running) {
+            while(active) {
                 try {
-                    int index=decoder.dequeueOutputBuffer(info,10000);
+                    int index=codec.dequeueOutputBuffer(info,10000);
                     if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && onAspect != null)
-                        onAspect.accept(aspect(decoder.getOutputFormat()));
-                    if(index>=0) { onDecoded(info.presentationTimeUs); decoder.releaseOutputBuffer(index,true); }
+                        onAspect.accept(aspect(codec.getOutputFormat()));
+                    if(index>=0) { onDecoded(info.presentationTimeUs); codec.releaseOutputBuffer(index,true); }
                 }
-                catch(IllegalStateException e) { if(running) android.util.Log.e("RoverVideo","decoder output",e); break; }
+                catch(IllegalStateException e) {
+                    if(active) android.util.Log.e(TAG,"decoder output",e);
+                    failed=true; return; // the feed path replaces this decoder
+                }
             }
-        },"video-display");
-        output.start();
+        }
+        void close() {
+            active=false;
+            try { output.join(1000); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
+            try { codec.stop(); } catch(IllegalStateException e) { /* already in the error state */ }
+            codec.release();
+        }
+    }
+
+    private void startDecoder() {
+        needKey=true;
+        captureByPts.clear();
+        try { decoder=new Decoder(); }
+        catch(java.io.IOException | RuntimeException e) { decoderFailed(e); }
+    }
+
+    /** Video restarts at the next keyframe with a new decoder; the USB session and RC go on. */
+    private void decoderFailed(Exception e) {
+        android.util.Log.e(TAG,"video decoder failed; restarting it",e);
+        Decoder d=decoder; decoder=null; failedNanos=System.nanoTime(); needKey=true;
+        if(d!=null) d.close();
     }
     @Override public String format() { return "rtp-h264-v1"; }
     @Override public synchronized void onPacket(UsbProxy.Lease packet,UsbProxy.Channel sender) {
@@ -122,7 +166,17 @@ public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
     // Called on the serialized native feed path. Never on the USB reader.
     private void onAccessUnit(byte[] annexB,long pts,boolean key) {
         Long capture=captureByRtpTs.remove(completedAuTs());
+        if(decoder!=null && decoder.failed) decoderFailed(new IllegalStateException("decoder output stopped"));
         if(needKey && !key) return;
+        if(decoder==null) {
+            if(System.nanoTime()-failedNanos<RETRY_NANOS) return;
+            startDecoder();
+            if(decoder==null) return;
+        }
+        try { queue(decoder.codec,annexB,pts,key,capture); }
+        catch(IllegalStateException e) { decoderFailed(e); }
+    }
+    private void queue(MediaCodec decoder,byte[] annexB,long pts,boolean key,Long capture) {
         int index=decoder.dequeueInputBuffer(10000);
         if(index<0) { needKey=true; return; }
         ByteBuffer input=decoder.getInputBuffer(index);
@@ -142,9 +196,8 @@ public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
         synchronized(this) {
             if(!running) return; running=false;
             if(nativeHandle!=0) { nativeDestroy(nativeHandle); nativeHandle=0; }
+            if(decoder!=null) { decoder.close(); decoder=null; }
         }
-        try { output.join(1000); } catch(InterruptedException e) { Thread.currentThread().interrupt(); }
-        decoder.stop(); decoder.release();
     }
     private native long nativeCreate();
     private native void nativeFeed(long handle,byte[] bytes);

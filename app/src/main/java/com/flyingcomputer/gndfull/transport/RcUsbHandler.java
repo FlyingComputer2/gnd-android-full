@@ -89,6 +89,27 @@ public final class RcUsbHandler implements UsbProxy.Handler {
         lastTelemetry = null;
     }
 
+    /** A session's channel closed; a late one does not detach the session after it. */
+    public void onClose(UsbProxy.Channel closed) {
+        if (channel == closed) {
+            onClose();
+        }
+    }
+
+    /** RC sticks: only the newest unsent frame is kept. */
+    public boolean sendRc(byte[] frame) {
+        UsbProxy.Channel c = channel;
+        return c != null && c.trySendLatest(frame);
+    }
+
+    /** Driving is blocked: an RC frame still waiting for USB must not go out later. */
+    public void dropRc() {
+        UsbProxy.Channel c = channel;
+        if (c != null) {
+            c.dropLatest();
+        }
+    }
+
     public boolean sendMsp(byte[] frame) {
         UsbProxy.Channel c = channel;
         return c != null && c.trySend(frame);

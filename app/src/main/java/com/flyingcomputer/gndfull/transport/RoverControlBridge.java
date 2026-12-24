@@ -125,6 +125,7 @@ public final class RoverControlBridge implements AutoCloseable {
         boolean drive = st == DrivingState.READY || st == DrivingState.ARMED;
         if (!drive && !control.linkHold()) {
             skippedBlocked++;
+            rcUsb.dropRc();
             control.disarm();
             return;
         }
@@ -147,7 +148,7 @@ public final class RoverControlBridge implements AutoCloseable {
         }
         byte[] wire = MspV2.encode(MspV2.TO_ROVER, RoverRcFrame.FUNCTION, rc.pack());
         lastSendNanos = System.nanoTime();
-        if (rcUsb.sendMsp(wire)) {
+        if (rcUsb.sendRc(wire)) {
             sent++;
         }
     }
