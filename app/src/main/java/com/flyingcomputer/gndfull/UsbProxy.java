@@ -34,7 +34,8 @@ public final class UsbProxy implements AutoCloseable {
         private final Handler handler;
         private final ThreadPoolExecutor worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16),r->new Thread(r,"usb-channel"));
-        private final ArrayBlockingQueue<byte[]> outgoing=new ArrayBlockingQueue<>(8);
+        // Holds the udpfs request window (16) plus a few console lines.
+        private final Outbox outgoing=new Outbox(24);
         private int mtu=1445, txCredits, txWindow, rxCredits, rxWindow, pendingCredit, sequence;
         private boolean open, readOnly;
         // Optional: connect() succeeds without it on the P4; open only if available().
@@ -49,6 +50,15 @@ public final class UsbProxy implements AutoCloseable {
                 boolean ok=outgoing.offer(payload.clone()); state.notifyAll(); return ok;
             }
         }
+        /** Like trySend, but replaces an unsent earlier one: for state such as RC sticks. */
+        public boolean trySendLatest(byte[] payload) {
+            synchronized(state) {
+                if(!running || !open || readOnly || payload.length==0 || payload.length>mtu) return false;
+                outgoing.setLatest(payload.clone()); state.notifyAll(); return true;
+            }
+        }
+        /** Forgets a trySendLatest record that has not gone out yet. */
+        public void dropLatest() { synchronized(state) { outgoing.setLatest(null); } }
         public void open(int receiveWindow) throws Exception {
             if(receiveWindow<1 || receiveWindow>16) throw new IllegalArgumentException("window");
             request(new JSONObject().put("op","open").put("channel",id).put("rx_window",receiveWindow), reply->{
@@ -167,7 +177,8 @@ public final class UsbProxy implements AutoCloseable {
                     try { c.worker.execute(()->{
                         if(!running) { lease.close(); return; }
                         try { c.handler.onPacket(lease,c); }
-                        catch(Exception e) { lease.close(); fail(e); }
+                        // One bad packet (or a decoder or file error) must not take RC down with it.
+                        catch(Exception e) { lease.close(); android.util.Log.e("UsbProxy","channel "+c.id+" handler",e); }
                     }); } catch(RejectedExecutionException e) { lease.close(); throw new IOException("handler queue overflow",e); }
                 } else throw new IOException("unexpected record kind");
             }
@@ -228,7 +239,7 @@ public final class UsbProxy implements AutoCloseable {
         for(Pending p:requests.values()) p.future().completeExceptionally(new IOException("USB session closed"));
         requests.clear();
         for(Channel c:channels.values()) {
-            c.outgoing.clear();
+            synchronized(state) { c.outgoing.clear(); }
             c.worker.execute(c.handler::onClose);
             c.worker.shutdown(); // Accepted callbacks finish before closure notification.
         }

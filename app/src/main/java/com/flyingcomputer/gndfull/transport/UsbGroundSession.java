@@ -158,6 +158,8 @@ public final class UsbGroundSession implements AutoCloseable {
         }
         UsbProxy.Handler rcHandler =
                 new UsbProxy.Handler() {
+                    private volatile UsbProxy.Channel mine;
+
                     @Override
                     public String format() {
                         return rcUsb.format();
@@ -165,6 +167,7 @@ public final class UsbGroundSession implements AutoCloseable {
 
                     @Override
                     public void onOpen(UsbProxy.Channel sender) {
+                        mine = sender;
                         rcUsb.onOpen(sender);
                         rcBridge.onRcChannelOpen();
                         if (listener != null) {
@@ -179,7 +182,7 @@ public final class UsbGroundSession implements AutoCloseable {
 
                     @Override
                     public void onClose() {
-                        rcUsb.onClose();
+                        rcUsb.onClose(mine);
                         rcBridge.onRcChannelClose();
                     }
                 };

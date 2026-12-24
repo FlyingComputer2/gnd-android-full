@@ -311,6 +311,9 @@ public final class ScpConsole {
             out.accept("! " + cmd + ": " + e.getMessage());
         } catch (IOException e) {
             out.accept("! " + cmd + (a.isEmpty() ? "" : " " + a.get(0)) + ": " + e.getMessage());
+        } catch (RuntimeException e) {
+            // A reply that does not parse: report it, the worker (and the app) go on.
+            out.accept("! " + cmd + ": bad reply (" + e.getMessage() + ")");
         }
     }
 

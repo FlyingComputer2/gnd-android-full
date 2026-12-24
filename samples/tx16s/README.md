@@ -4,7 +4,7 @@ This GND-TX16S-1 sample uses EdgeTX SD 2.12.3 and MODEL01. It includes all eight
 
 ## Assemble the ZIP
 
-Download the three parts into one directory. Run the command there and transfer the resulting GND-sample.zip to your phone.
+Replace all three parts together when updating an earlier download. Download the three parts into one directory. Run the command there and transfer the resulting GND-sample.zip to your phone.
 
 On Linux or macOS
 
@@ -18,7 +18,9 @@ On Windows in Command Prompt
 copy /b GND-sample.zip.part00+GND-sample.zip.part01+GND-sample.zip.part02 GND-sample.zip
 ```
 
-The assembled ZIP is 28,450,431 bytes. Its SHA-256 is `5b83291431cd485df45a11daa252330ae42b2acb14cb4a31d39fdadcc874c267`.
+The assembled ZIP is 28,450,432 bytes. Its SHA-256 is `9cc90e912c36e73a23f69dfc66e311eca91c006b4ecc8284610e9e1cfe07ce44`.
+
+The TX16S simulator should load eight mixer lines across CH3 (two lines), CH4, CH5, CH6, CH9, CH10 and CH11. If EdgeTX displays a storage warning, keep the rover disarmed and check the assembled ZIP before driving.
 
 ## Import in GND
 

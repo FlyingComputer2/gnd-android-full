@@ -21,14 +21,17 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
 
     private final Context context;
     private final EdgeTxAudioAdapter audio;
-    private final File sdRoot;
-    private final long handle;
+    // Set by prepare() on the EdgeTX owner thread, before running; null / 0 until then.
+    private volatile File sdRoot;
+    private volatile long handle;
     private volatile boolean running;
+    /** Shown on the LCD while not running. */
+    private volatile String stage = "radio off";
     private volatile boolean awaitingPostBootStickModePatch;
     private volatile String startFailure;
     private byte[] lcdCache = new byte[0];
-    private int lcdW;
-    private int lcdH;
+    private volatile int lcdW = 480;
+    private volatile int lcdH = 272;
 
     public WasmEdgeTxAdapter(Context context) {
         this(context, new AudioTrackEdgeTxAudioAdapter());
@@ -37,25 +40,46 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
     WasmEdgeTxAdapter(Context context, EdgeTxAudioAdapter audio) {
         this.context = context.getApplicationContext();
         this.audio = audio;
-        File wasm = ensureWasmOnDisk();
-        File sd;
-        try {
-            sd = EdgeTxSdSeedInstaller.ensureSdRoot(context);
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException("EdgeTX SD seed failed", e);
+        if (!hasWasm(context)) {
+            throw new IllegalStateException("missing wasm asset: " + WASM_ASSET);
         }
-        this.sdRoot = sd;
-        handle =
-                nativeCreate(
-                        wasm.getAbsolutePath(), sd.getAbsolutePath(), sd.getAbsolutePath());
-        if (handle == 0) {
+    }
+
+    private static boolean hasWasm(Context context) {
+        try (InputStream in = context.getAssets().open(WASM_ASSET)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Unpacks and loads the simulator, once. The first launch writes over a thousand SD files, so
+     * this runs on the EdgeTX owner thread (start), never on the UI thread.
+     */
+    private void prepare() {
+        if (handle != 0) {
+            return;
+        }
+        stage = "unpacking EdgeTX files…";
+        File wasm = ensureWasmOnDisk();
+        try {
+            sdRoot = EdgeTxSdSeedInstaller.ensureSdRoot(context);
+        } catch (IOException e) {
+            throw new IllegalStateException("EdgeTX SD seed failed: " + e.getMessage(), e);
+        }
+        stage = "loading EdgeTX…";
+        String sd = sdRoot.getAbsolutePath();
+        long created = nativeCreate(wasm.getAbsolutePath(), sd, sd);
+        if (created == 0) {
             throw new IllegalStateException("EdgeTX wasm load failed");
         }
-        lcdW = nativeLcdWidth(handle);
-        lcdH = nativeLcdHeight(handle);
+        lcdW = nativeLcdWidth(created);
+        lcdH = nativeLcdHeight(created);
         if (audio instanceof AudioTrackEdgeTxAudioAdapter player) {
-            nativeBindAudioSink(handle, player);
+            nativeBindAudioSink(created, player);
         }
+        handle = created;
     }
 
     /** Changes with every install or update of the APK. */
@@ -115,6 +139,8 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
     @Override
     public void start() {
         startFailure = null;
+        prepare();
+        stage = "starting EdgeTX…";
         try {
             EdgeTxRadioPrefs.ApplyResult prefs = EdgeTxRadioPrefs.applyDefaults(sdRoot);
             awaitingPostBootStickModePatch = prefs == EdgeTxRadioPrefs.ApplyResult.NEEDS_POST_BOOT_PATCH;
@@ -138,9 +164,13 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
 
     @Override
     public void stop() {
-        nativeStop(handle);
-        audio.stop();
+        // First: stopping takes up to a few seconds, and nothing may call in meanwhile.
         running = false;
+        stage = "radio off";
+        if (handle != 0) {
+            nativeStop(handle);
+        }
+        audio.stop();
     }
 
     @Override
@@ -239,15 +269,17 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
         nativeTouchUp(handle);
     }
 
-    public void pump() {
+    /** True when it restarted EdgeTX (first launch): the caller submits the inputs again. */
+    public boolean pump() {
         if (!running) {
-            return;
+            return false;
         }
         nativePump(handle);
+        boolean restarted = false;
         if (awaitingPostBootStickModePatch && nativeBootComplete(handle)) {
             try {
-                if (EdgeTxRadioPrefs.completePostBootDefaults(sdRoot)) {
-                    restartRadioAfterRadioYamlPatch();
+                if (EdgeTxRadioPrefs.needsPostBootDefaults(sdRoot)) {
+                    restarted = restartRadioWithDefaults();
                 }
             } catch (IOException e) {
                 Log.w(TAG, "post-boot stick mode patch: " + e.getMessage());
@@ -255,19 +287,30 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
                 awaitingPostBootStickModePatch = false;
             }
         }
+        return restarted;
     }
 
-    private void restartRadioAfterRadioYamlPatch() {
+    /** Stop, patch, start: EdgeTX saves radio.yml when it stops and would undo a patch before. */
+    private boolean restartRadioWithDefaults() {
+        running = false;
+        stage = "starting EdgeTX…";
         nativeStop(handle);
+        try {
+            EdgeTxRadioPrefs.completePostBootDefaults(sdRoot);
+        } catch (IOException e) {
+            Log.w(TAG, "stick mode not set: " + e.getMessage());
+        }
         int utcOffsetSec =
                 java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000;
-        if (!nativeStart(handle, utcOffsetSec)) {
-            running = false;
+        try {
+            nativeStart(handle, utcOffsetSec);
+        } catch (IllegalStateException e) {
             audio.stop();
-            startFailure = "stick mode restart failed";
-            return;
+            startFailure = "restart failed: " + e.getMessage();
+            return false;
         }
         running = true;
+        return true;
     }
 
     public boolean bootComplete() {
@@ -315,14 +358,17 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
             return new Status(false, "edgetx start failed: " + startFailure);
         }
         String detail =
-                running ? (bootComplete() ? "edgetx-tx16s-wasm" : "edgetx booting…") : "radio off";
+                running ? (bootComplete() ? "edgetx-tx16s-wasm" : "edgetx booting…") : stage;
         return new Status(running, detail);
     }
 
     @Override
     public void close() {
         stop();
-        nativeDestroy(handle);
+        if (handle != 0) {
+            nativeDestroy(handle);
+            handle = 0;
+        }
     }
 
     private native long nativeCreate(String wasmPath, String sdPath, String settingsPath);

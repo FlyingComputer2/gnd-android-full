@@ -8,11 +8,15 @@ import com.flyingcomputer.gndfull.edgetx.EdgeTxInputSnapshot;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxKey;
 import android.util.Log;
 import com.flyingcomputer.gndfull.edgetx.WasmEdgeTxAdapter;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Owns EdgeTX lifecycle and publishes the latest output snapshot. */
@@ -44,6 +48,18 @@ public final class ControlSession implements AutoCloseable {
     private volatile boolean linkHold;
     private volatile boolean radioPowered = true;
     private volatile ScheduledFuture<?> refresh;
+    private final AtomicBoolean tickQueued = new AtomicBoolean();
+    /** Last {@link #uiHeartbeat}; 0 = not monitored yet. */
+    private volatile long uiBeatNanos;
+    /**
+     * Sticks and the menu live on the UI thread. When it hangs, neither a release nor "menu open"
+     * gets through, so past this the last stick position is no longer sent.
+     */
+    static final long UI_STALL_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
+    /** Pressed in EdgeTX right now; owner thread only. */
+    private final Set<EdgeTxKey> heldKeys = EnumSet.noneOf(EdgeTxKey.class);
+    private final Set<Integer> heldTrims = new HashSet<>();
+    private boolean heldTouch;
     /** EdgeTX external module (CRSF) output; owner thread only. */
     private final CrsfStreamParser crsfOut = new CrsfStreamParser();
     private volatile CrsfRcChannels lastCrsf;
@@ -70,10 +86,18 @@ public final class ControlSession implements AutoCloseable {
         refresh =
                 tick.scheduleAtFixedRate(
                         () -> {
+                            // One tick queued at a time: a slow start or stop must not leave a
+                            // backlog that delays the inputs behind it.
+                            if (!tickQueued.compareAndSet(false, true)) {
+                                return;
+                            }
                             loop.execute(
                                     () -> {
+                                        tickQueued.set(false);
                                         if (adapter instanceof WasmEdgeTxAdapter wasm) {
-                                            wasm.pump();
+                                            if (wasm.pump()) {
+                                                adapter.submitInput(pending.get());
+                                            }
                                             drainExternalModule(wasm);
                                         }
                                         refreshOutputs();
@@ -87,7 +111,20 @@ public final class ControlSession implements AutoCloseable {
     public DrivingState state() {
         DrivingState current = state;
         if (current == DrivingState.FAILSAFE) return current;
-        return interactive && radioPowered && !menuBlocksDriving ? current : DrivingState.INACTIVE;
+        return interactive && radioPowered && !menuBlocksDriving && uiAlive()
+                ? current
+                : DrivingState.INACTIVE;
+    }
+
+    /** The UI thread runs this every 50 ms while an activity exists. */
+    public void uiHeartbeat() {
+        long now = System.nanoTime();
+        uiBeatNanos = now == 0 ? 1 : now;
+    }
+
+    private boolean uiAlive() {
+        long beat = uiBeatNanos;
+        return beat == 0 || System.nanoTime() - beat < UI_STALL_NANOS;
     }
 
     public boolean radioPowered() {
@@ -138,11 +175,10 @@ public final class ControlSession implements AutoCloseable {
                         if (on) {
                             adapter.radioPowerOn();
                             // EdgeTX boots with all switches up; match the on-screen tiles.
-                            if (!menuBlocksDriving) {
-                                adapter.submitInput(pending.get());
-                                refreshOutputs();
-                            }
+                            adapter.submitInput(pending.get());
+                            refreshOutputs();
                         } else {
+                            releaseHeld();
                             adapter.radioPowerOff();
                             publishNeutral();
                             state = DrivingState.INACTIVE;
@@ -157,6 +193,21 @@ public final class ControlSession implements AutoCloseable {
                 });
     }
 
+    /**
+     * EdgeTX keeps its key states across a power cycle and takes no input while off, so a release
+     * after PWR off would be lost: let go of everything while it still runs.
+     */
+    private void releaseHeld() {
+        for (EdgeTxKey key : heldKeys) adapter.keyUp(key);
+        heldKeys.clear();
+        for (int trim : heldTrims) adapter.trimUp(trim);
+        heldTrims.clear();
+        if (heldTouch && adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
+            touch.touchUp();
+        }
+        heldTouch = false;
+    }
+
     public void touchDown(int x, int y) {
         if (!radioPowered || menuBlocksDriving) {
             return;
@@ -164,6 +215,7 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
+                        heldTouch = true;
                         touch.touchDown(x, y);
                     }
                 });
@@ -175,6 +227,7 @@ public final class ControlSession implements AutoCloseable {
         }
         loop.execute(
                 () -> {
+                    heldTouch = false;
                     if (adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
                         touch.touchUp();
                     }
@@ -221,15 +274,13 @@ public final class ControlSession implements AutoCloseable {
 
   /**
    * Pushes stick/switch state into EdgeTX. FAILSAFE and the app hamburger gate rover output only,
-   * not the virtual radio used for model setup and mixer previews.
+   * not the virtual radio: a stick released while the menu is open is centred in EdgeTX at once,
+   * so nothing stale is left to send when the menu closes.
    */
     public void publishInput(EdgeTxInputSnapshot snapshot) {
         pending.set(snapshot);
         if (!radioPowered) {
             publishNeutral();
-            return;
-        }
-        if (menuBlocksDriving) {
             return;
         }
         syncHardwareInput(snapshot);
@@ -239,8 +290,10 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (down) {
+                        heldKeys.add(key);
                         adapter.keyDown(key);
                     } else {
+                        heldKeys.remove(key);
                         adapter.keyUp(key);
                     }
                     refreshOutputs();
@@ -259,8 +312,10 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (down) {
+                        heldTrims.add(trimIndex);
                         adapter.trimDown(trimIndex);
                     } else {
+                        heldTrims.remove(trimIndex);
                         adapter.trimUp(trimIndex);
                     }
                     refreshOutputs();
@@ -298,7 +353,7 @@ public final class ControlSession implements AutoCloseable {
     }
 
     private void syncHardwareInput(EdgeTxInputSnapshot snapshot) {
-        if (!radioPowered || menuBlocksDriving) {
+        if (!radioPowered) {
             return;
         }
         loop.execute(

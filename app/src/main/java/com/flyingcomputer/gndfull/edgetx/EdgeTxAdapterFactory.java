@@ -22,7 +22,7 @@ public final class EdgeTxAdapterFactory {
     public static EdgeTxAdapter createAuto(Context context) {
         try {
             return create(context, Kind.WASM);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
             android.util.Log.e(
                     "EdgeTxAdapterFactory",
                     "WASM unavailable, using fake: " + e.getMessage(),

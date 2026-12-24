@@ -31,6 +31,7 @@ import android.widget.Toast;
 import com.flyingcomputer.gndfull.cli.CliView;
 import com.flyingcomputer.gndfull.control.ControlSession;
 import com.flyingcomputer.gndfull.control.DrivingMode;
+import com.flyingcomputer.gndfull.control.DrivingState;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapter;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapterFactory;
 import com.flyingcomputer.gndfull.files.FilesView;
@@ -98,6 +99,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 now, now, android.view.MotionEvent.ACTION_CANCEL, 0f, 0f, 0);
         try { getWindow().getDecorView().dispatchTouchEvent(cancel); }
         finally { cancel.recycle(); }
+        // Normally locked while armed; where that does not apply (just armed, split screen, some
+        // tablets) the controls move under the thumbs, so the held throttle must not stay on.
+        if (config.orientation != lastOrientation) {
+            lastOrientation = config.orientation;
+            // orientationLocked: armed at the last tick, should a slow rotation look like a hang.
+            if (orientationLocked || control.state() == DrivingState.ARMED) {
+                leftStick.gimbal().centre();
+                showStatus("Screen rotated while armed — throttle to neutral");
+            }
+        }
         super.onConfigurationChanged(config);
         getWindow().getDecorView().requestApplyInsets();
     }
@@ -128,6 +139,28 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 }
             };
 
+    private boolean orientationLocked;
+    private int lastOrientation;
+    private StickClusterView leftStick;
+
+    /** Every 50 ms: tells the control session the UI is alive, and holds the screen while armed. */
+    private final Runnable safetyTick =
+            new Runnable() {
+                @Override
+                public void run() {
+                    control.uiHeartbeat();
+                    boolean armed = control.state() == DrivingState.ARMED;
+                    if (armed != orientationLocked) {
+                        orientationLocked = armed;
+                        setRequestedOrientation(
+                                armed
+                                        ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                    }
+                    ui.postDelayed(this, 50);
+                }
+            };
+
     private OsdPresenter.Input osdInput() {
         long now = System.nanoTime();
         boolean linked = usbSession != null && currentDevice >= 0;
@@ -152,13 +185,16 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 public void onReceive(Context context, Intent intent) {
                     UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
                     if (USB_PERMISSION.equals(intent.getAction())) {
-                        if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                                && device != null) {
-                            connectUsb(device);
+                        permissionPending = -1;
+                        // Ask the system, not the extras: they depend on the PendingIntent flags.
+                        UsbDevice ground = findGround();
+                        if (ground == null) {
+                            discoverUsb();
+                        } else if (usbManager.hasPermission(ground)) {
+                            connectUsb(ground);
                         } else {
                             showStatus("USB permission denied — replug the ground to retry");
                         }
-                        permissionPending = -1;
                     } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
                         permissionPending = -1;
                         ui.removeCallbacks(usbRetry);
@@ -182,6 +218,11 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
         control = GndFullApp.from(this).control();
         control.setInteractive(false);
+        // The session outlives activities: a new one starts in RC mode with no menu open, whatever
+        // the last one showed when it was closed.
+        control.setLinkHold(false);
+        control.setMenuOpen(false);
+        control.uiHeartbeat();
         EdgeTxAdapter edgeTx = control.adapter();
         edgeTxUi = new EdgeTxUiWire(control);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -243,6 +284,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         SwitchStripView upper = new SwitchStripView(this, null);
         SwitchStripView lower = new SwitchStripView(this, null);
         StickClusterView left = buildStickCluster(true);
+        leftStick = left;
+        lastOrientation = getResources().getConfiguration().orientation;
         StickClusterView right = buildStickCluster(false);
         FrameLayout root = new FrameLayout(this) {
             private void place(View view, ControlLayout.Box box) {
@@ -390,6 +433,20 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         Gravity.START | Gravity.TOP));
+        statusLine = new TextView(this);
+        statusLine.setTextColor(0xffffffff);
+        statusLine.setTextSize(11f);
+        statusLine.setBackgroundColor(0xb3000000);
+        statusLine.setPadding(
+                Math.round(density * 6f), Math.round(density * 3f),
+                Math.round(density * 6f), Math.round(density * 3f));
+        statusLine.setVisibility(View.GONE);
+        videoPane.addView(
+                statusLine,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.START | Gravity.BOTTOM));
         root.addView(videoPane);
         lcdView = new EdgeTxLcdView(this, null);
         lcdView.bind(control.adapter());
@@ -436,6 +493,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                         + edgeTx.status().detail());
         ui.post(lcdRefresh);
         ui.post(osdRefresh);
+        ui.post(safetyTick);
         updatePowerButton();
 
         IntentFilter filter = new IntentFilter(USB_PERMISSION);
@@ -616,6 +674,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                                 + (currentDevice >= 0
                                         ? "ground connected"
                                         : "waiting for the ground (connects when plugged)")
+                                + (lastStatus.isEmpty() ? "" : "\nLast: " + lastStatus)
                                 + "\nUSB ch0 rtp-h264-v1 video, ch2 rc-v1 MSP (rover_sample 0x4201).\n"
                                 + "CLI: USB ch4 cli-v1 ("
                                 + (usbSession.cliUsb().isOpen() ? "open" : "not open")
@@ -882,8 +941,25 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    private static final long STATUS_MS = 6000;
+    private TextView statusLine;
+    private String lastStatus = "";
+    private final Runnable hideStatus = () -> statusLine.setVisibility(View.GONE);
+
+    /** Any thread: logged, and shown on the video for a few seconds. */
     private void showStatus(String text) {
         Log.i(TAG, text);
+        ui.post(
+                () -> {
+                    if (statusLine == null) {
+                        return;
+                    }
+                    lastStatus = text;
+                    statusLine.setText(text);
+                    statusLine.setVisibility(View.VISIBLE);
+                    ui.removeCallbacks(hideStatus);
+                    ui.postDelayed(hideStatus, STATUS_MS);
+                });
     }
 
     /** Connects to the ground P4 whenever it is plugged in; no menu action needed. */
@@ -892,27 +968,35 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         if (!surfaceReady) {
             return;
         }
+        UsbDevice device = findGround();
+        if (device == null) {
+            showStatus("P4 not found — use High Speed USB, not CH340");
+        } else if (device.getDeviceId() == currentDevice) {
+            return;
+        } else if (usbManager.hasPermission(device)) {
+            connectUsb(device);
+        } else if (permissionPending != device.getDeviceId()) {
+            permissionPending = device.getDeviceId();
+            // Mutable: the system adds the device and the answer to this intent.
+            usbManager.requestPermission(
+                    device,
+                    android.app.PendingIntent.getBroadcast(
+                            this,
+                            0,
+                            new Intent(USB_PERMISSION).setPackage(getPackageName()),
+                            Build.VERSION.SDK_INT >= 31
+                                    ? android.app.PendingIntent.FLAG_MUTABLE
+                                    : 0));
+        }
+    }
+
+    private UsbDevice findGround() {
         for (UsbDevice device : usbManager.getDeviceList().values()) {
             if (device.getVendorId() == 0x303a && device.getProductId() == 0x4001) {
-                if (device.getDeviceId() == currentDevice) {
-                    return;
-                }
-                if (usbManager.hasPermission(device)) {
-                    connectUsb(device);
-                } else if (permissionPending != device.getDeviceId()) {
-                    permissionPending = device.getDeviceId();
-                    usbManager.requestPermission(
-                            device,
-                            android.app.PendingIntent.getBroadcast(
-                                    this,
-                                    0,
-                                    new Intent(USB_PERMISSION).setPackage(getPackageName()),
-                                    android.app.PendingIntent.FLAG_IMMUTABLE));
-                }
-                return;
+                return device;
             }
         }
-        showStatus("P4 not found — use High Speed USB, not CH340");
+        return null;
     }
 
     /** After a USB error the ground may still be plugged: try again shortly. */
@@ -980,6 +1064,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     public void onDestroy() {
         ui.removeCallbacks(lcdRefresh);
         ui.removeCallbacks(osdRefresh);
+        ui.removeCallbacks(safetyTick);
         ui.removeCallbacks(usbRetry);
         unregisterReceiver(usbEvents);
         if (cliView != null) {

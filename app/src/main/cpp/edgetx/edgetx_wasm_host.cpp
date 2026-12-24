@@ -12,12 +12,18 @@
 #include <vector>
 
 struct EdgeTxWasmHost {
+    // Serialises calls into the wasm instance. simuStop() joins EdgeTX's own threads while this is
+    // held, so nothing an EdgeTX thread calls back into (audio, LCD notify) may take it.
     mutable std::mutex mutex;
+    std::mutex audio_mutex;  // audio_chunk only
+    std::mutex lcd_mutex;    // lcd_host only: the UI thread never waits for a wasm call
     std::string last_error;
     std::vector<uint8_t> wasm_bytes;
     std::vector<uint8_t> lcd_host;
     std::atomic<bool> running{false};
     std::atomic<bool> lcd_notify{false};
+    std::atomic<bool> lcd_flush_request{false};  // UI drew the frame; pump() tells EdgeTX
+    std::atomic<bool> boot_complete{false};      // cached by pump()
     std::atomic<int16_t> analogs[32]{};
     wasm_module_t module = nullptr;
     wasm_module_inst_t module_inst = nullptr;
@@ -89,7 +95,7 @@ static void host_simu_queue_audio(wasm_exec_env_t exec_env, uint8_t* buf, uint32
     }
     EdgetxAudioChunkFn cb;
     {
-        std::lock_guard<std::mutex> lock(g_notify_host->mutex);
+        std::lock_guard<std::mutex> lock(g_notify_host->audio_mutex);
         cb = g_notify_host->audio_chunk;
     }
     if (!cb) {
@@ -298,7 +304,13 @@ static void refresh_lcd_locked(EdgeTxWasmHost* host) {
         return;
     }
     const uint32_t n = argv[0] < host->lcd_bytes ? argv[0] : host->lcd_bytes;
+    std::lock_guard<std::mutex> lcd(host->lcd_mutex);
     std::memcpy(host->lcd_host.data(), native, n);
+}
+
+static void discard(EdgeTxWasmHost* host) {
+    g_notify_host = nullptr;
+    delete host;
 }
 
 EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
@@ -316,7 +328,7 @@ EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
         if (err) {
             *err = "cannot open wasm";
         }
-        delete host;
+        discard(host);
         return nullptr;
     }
     std::fseek(f, 0, SEEK_END);
@@ -325,7 +337,7 @@ EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
     host->wasm_bytes.resize(static_cast<size_t>(sz));
     if (std::fread(host->wasm_bytes.data(), 1, host->wasm_bytes.size(), f) != host->wasm_bytes.size()) {
         std::fclose(f);
-        delete host;
+        discard(host);
         if (err) {
             *err = "wasm read failed";
         }
@@ -340,12 +352,12 @@ EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
         if (err) {
             *err = error_buf;
         }
-        delete host;
+        discard(host);
         return nullptr;
     }
     if (!configure_wasi_preopens(host, sd_path, settings_path)) {
         wasm_runtime_unload(host->module);
-        delete host;
+        discard(host);
         if (err) {
             *err = "WASI sd path missing";
         }
@@ -358,7 +370,7 @@ EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
             *err = error_buf;
         }
         wasm_runtime_unload(host->module);
-        delete host;
+        discard(host);
         return nullptr;
     }
     host->exec_env = wasm_runtime_create_exec_env(host->module_inst, 256 * 1024);
@@ -369,7 +381,7 @@ EdgeTxWasmHost* edgetx_wasm_create(const char* wasm_path, const char* sd_path,
         wasm_runtime_destroy_exec_env(host->exec_env);
         wasm_runtime_deinstantiate(host->module_inst);
         wasm_runtime_unload(host->module);
-        delete host;
+        discard(host);
         return nullptr;
     }
     wasm_runtime_call_wasm(host->exec_env, host->fn_init, 0, nullptr);
@@ -440,6 +452,8 @@ bool edgetx_wasm_start(EdgeTxWasmHost* host, int32_t utc_offset_sec, std::string
         return false;
     }
     refresh_lcd_locked(host);
+    host->boot_complete = false;
+    host->lcd_flush_request = false;
     host->running = true;
     host->worker = std::thread([host]() {
         while (host->running.load()) {
@@ -476,6 +490,15 @@ void edgetx_wasm_pump(EdgeTxWasmHost* host) {
     const bool changed = notify || lcd_changed_locked(host);
     if (changed) {
         refresh_lcd_locked(host);
+    }
+    // After the refresh, so a frame finished in between is already in lcd_host.
+    if (host->lcd_flush_request.exchange(false) && host->fn_lcd_flushed) {
+        wasm_runtime_call_wasm(host->exec_env, host->fn_lcd_flushed, 0, nullptr);
+    }
+    uint32_t boot[1] = {0};
+    if (!host->boot_complete && host->fn_boot_complete &&
+        wasm_runtime_call_wasm(host->exec_env, host->fn_boot_complete, 0, boot) && boot[0] != 0) {
+        host->boot_complete = true;
     }
 }
 
@@ -539,11 +562,9 @@ void edgetx_wasm_touch_up(EdgeTxWasmHost* host) {
 }
 
 void edgetx_wasm_lcd_flushed(EdgeTxWasmHost* host) {
-    if (!host || !host->fn_lcd_flushed) {
-        return;
+    if (host) {
+        host->lcd_flush_request = true;
     }
-    std::lock_guard<std::mutex> lock(host->mutex);
-    wasm_runtime_call_wasm(host->exec_env, host->fn_lcd_flushed, 0, nullptr);
 }
 
 uint32_t edgetx_wasm_lcd_width(const EdgeTxWasmHost* host) {
@@ -558,28 +579,20 @@ bool edgetx_wasm_copy_lcd_rgb565(EdgeTxWasmHost* host, std::vector<uint8_t>* out
     if (!host || !out) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(host->mutex);
+    std::lock_guard<std::mutex> lock(host->lcd_mutex);
     *out = host->lcd_host;
     return !out->empty();
 }
 
 bool edgetx_wasm_boot_complete(const EdgeTxWasmHost* host) {
-    if (!host || !host->running || !host->fn_boot_complete || !host->exec_env) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(host->mutex);
-    uint32_t argv[1] = {0};
-    if (!wasm_runtime_call_wasm(host->exec_env, host->fn_boot_complete, 0, argv)) {
-        return false;
-    }
-    return argv[0] != 0;
+    return host && host->running && host->boot_complete;
 }
 
 void edgetx_wasm_set_audio_chunk_handler(EdgeTxWasmHost* host, EdgetxAudioChunkFn handler) {
     if (!host) {
         return;
     }
-    std::lock_guard<std::mutex> lock(host->mutex);
+    std::lock_guard<std::mutex> lock(host->audio_mutex);
     host->audio_chunk = std::move(handler);
 }
 
