@@ -8,6 +8,9 @@ import com.flyingcomputer.gndfull.edgetx.EdgeTxInputSnapshot;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxKey;
 import android.util.Log;
 import com.flyingcomputer.gndfull.edgetx.WasmEdgeTxAdapter;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -53,6 +56,10 @@ public final class ControlSession implements AutoCloseable {
      * gets through, so past this the last stick position is no longer sent.
      */
     static final long UI_STALL_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
+    /** Pressed in EdgeTX right now; owner thread only. */
+    private final Set<EdgeTxKey> heldKeys = EnumSet.noneOf(EdgeTxKey.class);
+    private final Set<Integer> heldTrims = new HashSet<>();
+    private boolean heldTouch;
     /** EdgeTX external module (CRSF) output; owner thread only. */
     private final CrsfStreamParser crsfOut = new CrsfStreamParser();
     private volatile CrsfRcChannels lastCrsf;
@@ -171,6 +178,7 @@ public final class ControlSession implements AutoCloseable {
                             adapter.submitInput(pending.get());
                             refreshOutputs();
                         } else {
+                            releaseHeld();
                             adapter.radioPowerOff();
                             publishNeutral();
                             state = DrivingState.INACTIVE;
@@ -185,6 +193,21 @@ public final class ControlSession implements AutoCloseable {
                 });
     }
 
+    /**
+     * EdgeTX keeps its key states across a power cycle and takes no input while off, so a release
+     * after PWR off would be lost: let go of everything while it still runs.
+     */
+    private void releaseHeld() {
+        for (EdgeTxKey key : heldKeys) adapter.keyUp(key);
+        heldKeys.clear();
+        for (int trim : heldTrims) adapter.trimUp(trim);
+        heldTrims.clear();
+        if (heldTouch && adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
+            touch.touchUp();
+        }
+        heldTouch = false;
+    }
+
     public void touchDown(int x, int y) {
         if (!radioPowered || menuBlocksDriving) {
             return;
@@ -192,6 +215,7 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
+                        heldTouch = true;
                         touch.touchDown(x, y);
                     }
                 });
@@ -203,6 +227,7 @@ public final class ControlSession implements AutoCloseable {
         }
         loop.execute(
                 () -> {
+                    heldTouch = false;
                     if (adapter instanceof com.flyingcomputer.gndfull.edgetx.EdgeTxTouchSink touch) {
                         touch.touchUp();
                     }
@@ -265,8 +290,10 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (down) {
+                        heldKeys.add(key);
                         adapter.keyDown(key);
                     } else {
+                        heldKeys.remove(key);
                         adapter.keyUp(key);
                     }
                     refreshOutputs();
@@ -285,8 +312,10 @@ public final class ControlSession implements AutoCloseable {
         loop.execute(
                 () -> {
                     if (down) {
+                        heldTrims.add(trimIndex);
                         adapter.trimDown(trimIndex);
                     } else {
+                        heldTrims.remove(trimIndex);
                         adapter.trimUp(trimIndex);
                     }
                     refreshOutputs();
