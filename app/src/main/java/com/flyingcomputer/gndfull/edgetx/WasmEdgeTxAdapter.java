@@ -110,6 +110,8 @@ public final class WasmEdgeTxAdapter implements EdgeTxAdapter, EdgeTxTouchSink {
         return out;
     }
 
+    @Override public File sdDirectory() { return sdRoot; }
+
     @Override
     public void start() {
         startFailure = null;

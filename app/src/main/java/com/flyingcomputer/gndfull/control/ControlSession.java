@@ -105,7 +105,29 @@ public final class ControlSession implements AutoCloseable {
         return menuBlocksDriving || !interactive;
     }
 
-    public void setRadioPower(boolean on) throws Exception {
+    private boolean transferring;
+
+    /** Serialize with queued power-off and prevent power-on until file access finishes. */
+    public java.io.File beginTransfer() throws Exception {
+        synchronized (this) {
+            if (transferring || radioPowered) throw new java.io.IOException("Turn PWR off first");
+            transferring = true;
+        }
+        try {
+            java.io.File sd = loop.submit(() -> adapter.radioPowered() ? null : adapter.sdDirectory())
+                    .get(30, TimeUnit.SECONDS);
+            if (sd == null || !sd.isDirectory()) throw new java.io.IOException("EdgeTX SD unavailable");
+            return sd;
+        } catch (Exception failure) {
+            endTransfer();
+            throw failure;
+        }
+    }
+
+    public synchronized void endTransfer() { transferring = false; }
+
+    public synchronized void setRadioPower(boolean on) throws Exception {
+        if (transferring) throw new java.io.IOException("Configuration transfer in progress");
         if (on == radioPowered) {
             return;
         }

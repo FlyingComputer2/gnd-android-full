@@ -27,6 +27,8 @@ public final class UsbGroundSession implements AutoCloseable {
 
         void onTelemetry(RoverTelemFrame telem);
 
+        default void onVideoAspect(float aspect) {}
+
         void onVideoMetrics(VideoMetrics.Snapshot metrics);
     }
 
@@ -117,7 +119,9 @@ public final class UsbGroundSession implements AutoCloseable {
         lastTelem = null;
         // Before the video receiver: it maps capture stamps onto the ground clock.
         clock = new SynchClient();
-        video = new VideoReceiver(surface, videoMetrics, clock);
+        video = new VideoReceiver(surface, videoMetrics, clock, ratio -> {
+            if (listener != null) listener.onVideoAspect(ratio);
+        });
         proxy =
                 new UsbProxy(
                         error -> {

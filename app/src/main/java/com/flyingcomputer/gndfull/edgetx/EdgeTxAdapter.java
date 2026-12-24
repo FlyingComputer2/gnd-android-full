@@ -8,6 +8,9 @@ public interface EdgeTxAdapter extends AutoCloseable {
 
     void start() throws Exception;
 
+    /** Active SD mount chosen at simulator creation, including private fallback. */
+    default java.io.File sdDirectory() { return null; }
+
     void stop();
 
     /** True when {@code simuStart} / fake mixer is active (radio power on). */

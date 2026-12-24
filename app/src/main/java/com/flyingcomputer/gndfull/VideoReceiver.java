@@ -40,6 +40,25 @@ public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
         this(surface, null, null);
     }
     public VideoReceiver(Surface surface, VideoMetrics metrics, SynchClient clock) throws Exception {
+        this(surface, metrics, clock, null);
+    }
+
+    private static int value(MediaFormat f, String key, int fallback) {
+        return f.containsKey(key) ? f.getInteger(key) : fallback;
+    }
+
+    private static float aspect(MediaFormat f) {
+        int w = value(f, "width", 0), h = value(f, "height", 0);
+        if (f.containsKey("crop-right") && f.containsKey("crop-bottom")) {
+            w = f.getInteger("crop-right") - value(f, "crop-left", 0) + 1;
+            h = f.getInteger("crop-bottom") - value(f, "crop-top", 0) + 1;
+        }
+        return DisplayFit.aspect(w, h, value(f, "sar-width", 1), value(f, "sar-height", 1),
+                value(f, "rotation-degrees", 0));
+    }
+
+    public VideoReceiver(Surface surface, VideoMetrics metrics, SynchClient clock,
+            java.util.function.Consumer<Float> onAspect) throws Exception {
         this.metrics = metrics;
         this.clock = clock;
         MediaFormat format=MediaFormat.createVideoFormat("video/avc",1920,1080);
@@ -54,6 +73,8 @@ public final class VideoReceiver implements UsbProxy.Handler, AutoCloseable {
             while(running) {
                 try {
                     int index=decoder.dequeueOutputBuffer(info,10000);
+                    if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && onAspect != null)
+                        onAspect.accept(aspect(decoder.getOutputFormat()));
                     if(index>=0) { onDecoded(info.presentationTimeUs); decoder.releaseOutputBuffer(index,true); }
                 }
                 catch(IllegalStateException e) { if(running) android.util.Log.e("RoverVideo","decoder output",e); break; }
