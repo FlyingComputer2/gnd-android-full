@@ -791,21 +791,55 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private void transferConfig(Uri uri, boolean restore) {
         GndFullApp app = GndFullApp.from(this);
-        AlertDialog progress = new AlertDialog.Builder(this)
-                .setMessage(restore ? "Restoring GND and EdgeTX…" : "Saving GND and EdgeTX…")
-                .setCancelable(false).show();
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(restore ? "Restoring GND and EdgeTX" : "Saving GND and EdgeTX")
+                .setMessage(restore ? "Opening ZIP…" : "Creating backup…")
+                .setCancelable(false);
+        if (restore) builder.setNegativeButton("Cancel", null);
+        AlertDialog progress = builder.show();
+        Handler handler = new Handler(Looper.getMainLooper());
+        ConfigTransfer transfer = new ConfigTransfer(app, phase -> handler.post(() -> {
+            if (!progress.isShowing()) return;
+            progress.setMessage(phase);
+            if (phase.equals("Applying configuration"))
+                progress.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+        }));
+        if (restore) progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            if (transfer.cancel()) {
+                progress.dismiss();
+                Toast.makeText(app, "Restore cancelled. Configuration unchanged.", Toast.LENGTH_LONG).show();
+            }
+        });
+        Runnable watchdog = new Runnable() {
+            @Override public void run() {
+                if (!progress.isShowing() || isDestroyed() || isFinishing()) return;
+                if (transfer.idleMs() >= 60000 && transfer.cancel()) {
+                    progress.dismiss();
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Restore timed out")
+                            .setMessage(transfer.stage() + "\nNo changes applied. Try a local ZIP in Downloads.")
+                            .setPositiveButton("OK", null).show();
+                    return;
+                }
+                handler.postDelayed(this, 2000);
+            }
+        };
+        if (restore) handler.postDelayed(watchdog, 2000);
         new Thread(() -> {
             String error = null;
             try {
-                new ConfigTransfer(app).run(uri, restore);
+                transfer.run(uri, restore);
             } catch (Exception failure) {
                 Log.e(TAG, "Configuration transfer failed", failure);
-                error = failure.getMessage() == null ? "Cannot read or write backup" : failure.getMessage();
+                String detail = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+                error = restore ? transfer.stage() + "\n" + detail : detail;
             }
             String problem = error;
             new Handler(Looper.getMainLooper()).post(() -> {
                 if (isDestroyed() || isFinishing()) return;
                 progress.dismiss();
+                handler.removeCallbacks(watchdog);
+                if (transfer.cancelled()) return;
                 if (restore && problem == null) {
                     edgeTxUi.setSwitchConfig(SwitchConfigDialog.load(this));
                     videoFirst = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("video_first", true);

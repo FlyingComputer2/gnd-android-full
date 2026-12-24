@@ -64,6 +64,30 @@ public class ConfigZipTest {
         } finally { ConfigZip.remove(parent); }
     }
 
+    @Test public void cancelledImportAndUnchangedFolder() throws Exception {
+        File parent = Files.createTempDirectory("restore").toFile();
+        try {
+            File sd = new File(parent, "sd");
+            File zip = new File(parent, "config.zip");
+            file(sd, "edgetx.sdcard.version", 1);
+            File sound = file(sd, "SOUNDS/en/test.wav", 2);
+            File model = file(sd, "MODELS/model1.yml", 3);
+            ConfigZip.exportTo(sd, new Properties(), zip);
+            file(sd, "MODELS/model1.yml", 7);
+            assertThrows(InterruptedIOException.class, () ->
+                    ConfigZip.restore(sd, zip, p -> {}, p -> fail("applied despite cancel"),
+                            (phase, done, total) -> {
+                                if (phase.equals("Applying configuration")) throw new InterruptedIOException();
+                            }));
+            assertEquals(7, Files.readAllBytes(model.toPath())[0]);
+            ConfigZip.restore(sd, zip, p -> {}, p -> {}, (phase, done, total) -> {
+                assertFalse(phase.equals("Preparing SOUNDS"));
+            });
+            assertEquals(3, Files.readAllBytes(model.toPath())[0]);
+            assertTrue(sound.exists());
+        } finally { ConfigZip.remove(parent); }
+    }
+
     @Test public void ratiosAndPriority() {
         assertEquals(4f/3, DisplayFit.aspect(720, 576, 16, 15, 0), 0.001f);
         assertEquals(9f/16, DisplayFit.aspect(1920, 1080, 1, 1, 90), 0.001f);

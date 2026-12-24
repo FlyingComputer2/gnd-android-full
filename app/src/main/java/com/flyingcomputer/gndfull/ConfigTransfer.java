@@ -13,7 +13,8 @@ final class ConfigTransfer {
     private final GndFullApp app;
     private final SharedPreferences settings;
 
-    ConfigTransfer(GndFullApp app) {
+    ConfigTransfer(GndFullApp app, java.util.function.Consumer<String> status) {
+        this.status = status;
         this.app = app;
         settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE);
     }
@@ -46,17 +47,70 @@ final class ConfigTransfer {
             throw new IOException("Cannot save GND settings");
     }
 
+    private final android.os.CancellationSignal signal = new android.os.CancellationSignal();
+    private volatile InputStream reading;
+    private boolean applying, cancelled;
+    private volatile String stage = "Opening ZIP";
+    private volatile long lastUpdate = android.os.SystemClock.elapsedRealtime();
+    long idleMs() { return android.os.SystemClock.elapsedRealtime() - lastUpdate; }
+    private final java.util.function.Consumer<String> status;
+
+    boolean cancel() {
+        synchronized (this) {
+            if (applying || cancelled) return false;
+            cancelled = true;
+        }
+        new Thread(() -> {
+            signal.cancel();
+            InputStream in = reading;
+            if (in != null) try { in.close(); } catch (IOException ignored) {}
+        }, "cancel-config-read").start();
+        return true;
+    }
+
+    synchronized boolean cancelled() { return cancelled; }
+    String stage() { return stage; }
+
+    private synchronized void report(String phase, int done, int total) throws IOException {
+        if (cancelled) throw new InterruptedIOException("Cancelled");
+        if (done < 0) applying = true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (done < 0 || now - lastUpdate >= 120 || (done == total && total > 0) || (done == 0 && !stage.equals(phase))) {
+            lastUpdate = now;
+            stage = phase + (done > 0 ? " · " + done + (total > 0 ? " / " + total : "") : "");
+            status.accept(stage);
+        }
+    }
+
+    private File lockRadio() throws Exception {
+        File sd;
+        try {
+            sd = app.control().beginTransfer();
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            throw new IOException("EdgeTX did not stop within 30 seconds. No files were changed.", timeout);
+        }
+        return sd;
+    }
+
     void run(Uri uri, boolean restore) throws Exception {
-        File sd = app.control().beginTransfer();
+        File sd = null;
         File temp = null;
         try {
             temp = File.createTempFile("config-", ".zip", app.getCacheDir());
-            Properties before = current();
             if (restore) {
-                try (InputStream in = app.getContentResolver().openInputStream(uri)) {
-                    if (in == null) throw new IOException("Cannot open backup");
-                    ConfigZip.receive(in, temp);
+                report("Opening ZIP", 0, 0);
+                try (android.content.res.AssetFileDescriptor fd =
+                        app.getContentResolver().openAssetFileDescriptor(uri, "r", signal)) {
+                    if (fd == null) throw new IOException("Cannot open backup");
+                    try (InputStream in = fd.createInputStream()) {
+                        reading = in;
+                        report("Reading ZIP", 0, 0);
+                        ConfigZip.receive(in, temp, this::report);
+                    } finally { reading = null; }
                 }
+                report("Waiting for EdgeTX to turn off", 0, 0);
+                sd = lockRadio();
+                Properties before = current();
                 ConfigZip.restore(sd, temp, this::validate, values -> {
                     try {
                         write(values);
@@ -64,18 +118,19 @@ final class ConfigTransfer {
                         write(before);
                         throw failure;
                     }
-                });
+                }, this::report);
                 app.csvLog().setEnabled(settings.getBoolean("csv_log", true));
                 app.refreshMetricsStorage();
             } else {
-                ConfigZip.exportTo(sd, before, temp);
+                sd = lockRadio();
+                ConfigZip.exportTo(sd, current(), temp);
                 try (OutputStream out = app.getContentResolver().openOutputStream(uri, "wt")) {
                     if (out == null) throw new IOException("Cannot save backup");
                     Files.copy(temp.toPath(), out);
                 }
             }
         } finally {
-            app.control().endTransfer();
+            if (sd != null) app.control().endTransfer();
             if (temp != null) temp.delete();
         }
     }
