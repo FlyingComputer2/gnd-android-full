@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -26,6 +27,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 import com.flyingcomputer.gndfull.cli.CliView;
 import com.flyingcomputer.gndfull.control.ControlSession;
 import com.flyingcomputer.gndfull.control.DrivingMode;
@@ -52,6 +54,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private static final String TAG = "GndFull";
     private static final String USB_PERMISSION = "com.flyingcomputer.gndfull.USB_PERMISSION";
     private static final int REQUEST_UPLOAD = 41;
+    private static final int REQUEST_EXPORT_METRICS = 42;
 
     private final ExecutorService usbSetup = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -477,9 +480,13 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
 
     private void openMenu() {
         control.setMenuOpen(true);
+        Button export = new Button(this);
+        export.setText("Export metrics (ZIP)");
+        export.setOnClickListener(v -> pickMetricsDestination());
         boolean[] handedOff = new boolean[1];
         new AlertDialog.Builder(this)
                 .setTitle("Connection & EdgeTX")
+                .setView(export)
                 .setMessage(
                         "USB: "
                                 + (currentDevice >= 0
@@ -555,6 +562,38 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    private void pickMetricsDestination() {
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT)
+                .format(new java.util.Date());
+        Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/zip")
+                .putExtra(Intent.EXTRA_TITLE, "GND-metrics-" + stamp + ".zip");
+        try {
+            // Keep the menu open and driving blocked until the user closes it.
+            startActivityForResult(save, REQUEST_EXPORT_METRICS);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "No document picker available", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void exportMetrics(Uri uri) {
+        GndFullApp app = GndFullApp.from(this);
+        Toast.makeText(app, "Exporting all metrics sessions…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                int count = app.csvLog().exportZip(
+                        () -> app.getContentResolver().openOutputStream(uri, "w"));
+                new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app,
+                        "Saved " + count + " logs to ZIP", Toast.LENGTH_LONG).show());
+            } catch (java.io.IOException | RuntimeException e) {
+                Log.w(TAG, "Metrics export failed", e);
+                new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(app,
+                        "Metrics export failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }, "metrics-export").start();
+    }
+
     /** FILES upload: any document; the result goes to the explorer's current directory. */
     private void pickUpload() {
         Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -570,6 +609,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_EXPORT_METRICS) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                exportMetrics(data.getData());
+            }
+            return;
+        }
         if (requestCode == REQUEST_UPLOAD && resultCode == RESULT_OK && data != null) {
             filesView.onUploadPicked(data.getData());
         }
