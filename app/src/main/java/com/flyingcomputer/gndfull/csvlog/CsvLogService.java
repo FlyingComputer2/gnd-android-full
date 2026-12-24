@@ -6,7 +6,7 @@ import java.io.OutputStream;
 
 /**
  * The phone's recorder for the csv-logger streams: one {@link CsvLogger} for a session directory
- * ({@code <external files>/linklog/<session>/}), fed by the boards' datagrams (USB channel 6) and
+ * ({@code linklog/<session>/}), fed by the boards' datagrams (USB channel 6) and
  * by the phone's own streams. Every call is synchronized: the channel worker, the phone sampler
  * and the UI come from different threads.
  *
@@ -22,7 +22,10 @@ public final class CsvLogService {
     public static final long DEFAULT_RETENTION_BYTES = 2L << 30;
     private static final long TRIM_PERIOD_MS = 60_000;
 
-    private final File root;
+    private volatile File root;
+    private final File fallback;
+    private final String session;
+    private final java.util.Set<File> roots = new java.util.LinkedHashSet<>();
     private final long sessionBoot;
     private final CsvLogger logger;
     private final long retentionBytes;
@@ -38,9 +41,29 @@ public final class CsvLogService {
      */
     public CsvLogService(File root, String session, long sessionBoot, long retentionBytes) {
         this.root = root;
+        this.fallback = root;
+        this.session = session;
+        roots.add(root);
         this.sessionBoot = sessionBoot;
         this.retentionBytes = retentionBytes;
         this.logger = new CsvLogger(new File(root, session), MAX_LINES, MAX_BYTES);
+    }
+
+    public File directory() {
+        return root;
+    }
+
+    public synchronized void useStorage(File target, File... history) {
+        java.util.Collections.addAll(roots, history);
+        roots.add(target);
+        if (root.equals(target)) return;
+        logger.changeDirectory(new File(target, session));
+        root = target;
+        lastTrimMs = Long.MIN_VALUE / 2;
+    }
+
+    private void checkStorage(long errors) {
+        if (logger.stats.writeErrors != errors && !root.equals(fallback)) useStorage(fallback);
     }
 
     public boolean enabled() {
@@ -58,14 +81,18 @@ public final class CsvLogService {
     /** A board's datagram (USB channel 6). */
     public synchronized void onDatagram(byte[] data) {
         if (enabled) {
+            long before = logger.stats.writeErrors;
             logger.onDatagram(data, data.length);
+            checkStorage(before);
         }
     }
 
     /** A row of a phone stream (device "phone"); bootUs = SystemClock.elapsedRealtimeNanos() / 1000. */
     public synchronized void phoneRow(String name, String header, boolean onChange, String row) {
         if (enabled) {
+            long before = logger.stats.writeErrors;
             logger.localRow(name, sessionBoot, header, onChange, row);
+            checkStorage(before);
         }
     }
 
@@ -85,7 +112,9 @@ public final class CsvLogService {
 
     /** Call about once a second with a monotonic ms clock. */
     public synchronized void maintain(long nowMs) {
+        long before = logger.stats.writeErrors;
         logger.maintain(nowMs);
+        checkStorage(before);
         if (!exporting && nowMs - lastTrimMs >= TRIM_PERIOD_MS) {
             lastTrimMs = nowMs;
             logger.trim(root, retentionBytes);
@@ -98,12 +127,14 @@ public final class CsvLogService {
 
     /** Run on a worker thread. Pause retention only, never the incoming streams. */
     public int exportZip(Destination destination) throws IOException {
+        java.util.List<File> snapshot;
         synchronized (this) {
+            snapshot = new java.util.ArrayList<>(roots);
             if (exporting) throw new IOException("Export already running");
             exporting = true;
         }
         try {
-            return new MetricsArchive(root, this).write(destination);
+            return new MetricsArchive(snapshot, this).write(destination);
         } finally {
             synchronized (this) {
                 exporting = false;

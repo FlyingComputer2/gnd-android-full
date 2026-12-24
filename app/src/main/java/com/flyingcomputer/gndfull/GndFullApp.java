@@ -2,6 +2,13 @@ package com.flyingcomputer.gndfull;
 
 import android.app.Application;
 import android.content.Context;
+import android.os.Build;
+import android.os.Environment;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import com.flyingcomputer.gndfull.control.ControlSession;
 import com.flyingcomputer.gndfull.csvlog.CsvLogService;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapter;
@@ -26,7 +33,7 @@ public final class GndFullApp extends Application {
 
     /**
      * The csv-logger recorder for this app session: files under
-     * {@code <external files>/linklog/<yyyyMMdd-HHmmss>/}. The preference {@code csv_log}
+     * {@code linklog/<yyyyMMdd-HHmmss>/}. The preference {@code csv_log}
      * (default on) in SharedPreferences "settings" turns it off.
      */
     public synchronized CsvLogService csvLog() {
@@ -49,8 +56,44 @@ public final class GndFullApp extends Application {
                             session,
                             boot,
                             CsvLogService.DEFAULT_RETENTION_BYTES);
+            refreshMetricsStorage();
             csvLog.setEnabled(prefs.getBoolean("csv_log", true));
         }
         return csvLog;
+    }
+
+    public synchronized void refreshMetricsStorage() {
+        if (csvLog == null) return;
+        File external = getExternalFilesDir(null);
+        File internal = new File(getFilesDir(), "linklog");
+        File fallback = external == null ? internal : new File(external, "linklog");
+        List<File> locations = new ArrayList<>();
+        locations.add(internal);
+        locations.add(fallback);
+        File chosen = fallback;
+        if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) {
+            File shared = new File(AppStorage.publicRoot(), "linklog");
+            locations.add(shared);
+            if (AppStorage.canUseDirectory(shared)) chosen = shared;
+            if (Build.VERSION.SDK_INT >= 30) {
+                StorageManager manager = getSystemService(StorageManager.class);
+                String selected = getSharedPreferences("settings", MODE_PRIVATE)
+                        .getString("metrics_volume", "auto");
+                boolean picked = false;
+                for (StorageVolume volume : manager.getStorageVolumes()) {
+                    File dir = volume.getDirectory();
+                    if (!volume.isRemovable() || dir == null
+                            || !Environment.MEDIA_MOUNTED.equals(volume.getState())) continue;
+                    File card = new File(dir, Environment.DIRECTORY_DOWNLOADS + "/FlyingComputer/linklog");
+                    if (card.isDirectory()) locations.add(card);
+                    if (!picked && ("auto".equals(selected) || dir.getPath().equals(selected))
+                            && AppStorage.canUseDirectory(card)) {
+                        chosen = card;
+                        picked = true;
+                    }
+                }
+            }
+        }
+        csvLog.useStorage(chosen, locations.toArray(new File[0]));
     }
 }

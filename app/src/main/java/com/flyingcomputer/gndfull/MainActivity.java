@@ -422,6 +422,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        GndFullApp.from(this).refreshMetricsStorage();
         if (control != null) {
             control.setForeground(true);
             updatePowerButton();
@@ -478,15 +479,60 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    private void chooseMetricsStorage(Button button) {
+        if (!allFilesAccess()) {
+            requestAllFilesAccess();
+            return;
+        }
+        List<String> labels = new ArrayList<>();
+        List<String> paths = new ArrayList<>();
+        labels.add("Automatic (prefer removable storage)");
+        paths.add("auto");
+        labels.add("Phone Downloads");
+        paths.add("phone");
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.os.storage.StorageManager manager =
+                    getSystemService(android.os.storage.StorageManager.class);
+            for (android.os.storage.StorageVolume volume : manager.getStorageVolumes()) {
+                java.io.File dir = volume.getDirectory();
+                if (volume.isRemovable() && dir != null
+                        && android.os.Environment.MEDIA_MOUNTED.equals(volume.getState())) {
+                    labels.add(volume.getDescription(this) + " · " + dir);
+                    paths.add(dir.getPath());
+                }
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Metrics storage")
+                .setItems(labels.toArray(new String[0]), (dialog, index) -> {
+                    getSharedPreferences("settings", MODE_PRIVATE).edit()
+                            .putString("metrics_volume", paths.get(index)).apply();
+                    GndFullApp app = GndFullApp.from(this);
+                    app.refreshMetricsStorage();
+                    button.setText("Metrics storage · " + app.csvLog().directory());
+                })
+                .show();
+    }
+
     private void openMenu() {
         control.setMenuOpen(true);
         Button export = new Button(this);
         export.setText("Export metrics (ZIP)");
         export.setOnClickListener(v -> pickMetricsDestination());
+        GndFullApp app = GndFullApp.from(this);
+        app.refreshMetricsStorage();
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        Button storage = new Button(this);
+        storage.setAllCaps(false);
+        storage.setText("Metrics storage · " + app.csvLog().directory());
+        storage.setOnClickListener(v -> chooseMetricsStorage(storage));
+        actions.addView(storage);
+        actions.addView(export);
         boolean[] handedOff = new boolean[1];
         new AlertDialog.Builder(this)
                 .setTitle("Connection & EdgeTX")
-                .setView(export)
+                .setView(actions)
                 .setMessage(
                         "USB: "
                                 + (currentDevice >= 0
