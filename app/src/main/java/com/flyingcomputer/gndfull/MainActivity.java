@@ -75,6 +75,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private FilesView filesView;
     private FrameLayout videoPane;
     private boolean videoFirst;
+    private int lastOsdSize = 12;
     private float videoAspect = 16f / 9f;
     private View lcdPreview;
     private FrameLayout lcdFrame;
@@ -212,21 +213,33 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         int padH = Math.round(density * 6f);
         int padV = Math.round(density * 2f);
         int barH = Math.round(density * 28f);
+        int navKeyH = Math.round(density * 40f);
+        int switchH = (int) (density * 34);
+        int fixedHeight = barH + navKeyH + 4 * padV + 2 * switchH;
         videoFirst = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("video_first", true);
         LinearLayout root = new LinearLayout(this) {
             @Override protected void onMeasure(int ws, int hs) {
                 int w = View.MeasureSpec.getSize(ws) - getPaddingLeft() - getPaddingRight();
                 int h = View.MeasureSpec.getSize(hs) - getPaddingTop() - getPaddingBottom();
                 if (w > 0 && h > 0 && lcdFrame != null) {
-                    int free = Math.max(2, h - Math.round(144 * density));
-                    int sticks = Math.min(free / 2, Math.round(w * 0.55f));
+                    int free = Math.max(2, h - fixedHeight);
                     boolean rc = activeMode == DrivingMode.RC;
-                    DisplayFit fit = new DisplayFit(w, rc ? free - sticks : videoHeightCli,
+                    DisplayFit fit = new DisplayFit(w, rc ? DisplayFit.panelBudget(w, free) : videoHeightCli,
                             videoAspect, videoFirst, rc);
                     videoPane.getLayoutParams().height = fit.videoHeight;
                     videoSurface.getLayoutParams().height = fit.videoHeight;
                     videoSurface.getLayoutParams().width = fit.videoWidth;
                     lcdFrame.getLayoutParams().height = fit.lcdHeight;
+                    // Force the nested LCD row to remeasure on stream format changes.
+                    ((View) lcdFrame.getParent()).getLayoutParams().height =
+                            fit.lcdHeight + navKeyH + 2 * padV;
+                    lcdPreview.setVisibility(rc && videoFirst && !fit.bothFull ? VISIBLE : GONE);
+                    videoPane.setClickable(rc && !videoFirst && !fit.bothFull);
+                    int osdSize = rc && (videoFirst || fit.bothFull) ? 12 : 9;
+                    if (osdSize != lastOsdSize) {
+                        osd.setTextSize(osdSize);
+                        lastOsdSize = osdSize;
+                    }
                 }
                 super.onMeasure(ws, hs);
             }
@@ -360,7 +373,6 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         lcdNav.setOrientation(LinearLayout.HORIZONTAL);
         lcdNav.setPadding(padH, padV, padH, padV);
         lcdNav.setBackgroundColor(0xffe7edf0);
-        int navKeyH = Math.round(density * 40f);
         edgeTxUi.wireNavKeys(lcdNav, navKeyH);
         lcdPane.addView(
                 lcdNav,
@@ -379,7 +391,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 upper,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        (int) (getResources().getDisplayMetrics().density * 34)));
+                        switchH));
 
         SwitchStripView lower = new SwitchStripView(this, null);
         edgeTxUi.wireSwitchRow(lower, 1);
@@ -390,7 +402,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                 lower,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        (int) (getResources().getDisplayMetrics().density * 34)));
+                        switchH));
 
         LinearLayout gimbals = new LinearLayout(this);
         gimbals.setOrientation(LinearLayout.HORIZONTAL);
@@ -816,9 +828,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void refreshPriority() {
-        lcdPreview.setVisibility(videoFirst ? View.VISIBLE : View.GONE);
         videoPane.setContentDescription(videoFirst ? "Video" : "Enlarge video");
-        osd.setTextSize(videoFirst && activeMode == DrivingMode.RC ? 12f : 9f);
         videoPane.requestLayout();
         lcdFrame.requestLayout();
     }

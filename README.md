@@ -4,7 +4,7 @@ Android ground station with on-device EdgeTX UI, virtual gimbals/switches, and U
 
 ## Display priority
 
-Video starts large. Tap the smaller EdgeTX display to enlarge it, then tap the video to swap back.
+Both panels use full width when they fit, with direct LCD touch. When space is limited, video starts large. Tap the smaller EdgeTX display to enlarge it, then tap the video to swap back.
 The preview tap is consumed. The large LCD handles ordinary touch input. Both displays fit without
 stretching. Video uses the decoded crop and pixel aspect ratio, defaulting to 16:9 before decoding.
 
