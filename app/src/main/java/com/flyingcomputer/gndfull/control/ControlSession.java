@@ -85,7 +85,9 @@ public final class ControlSession implements AutoCloseable {
     }
 
     public DrivingState state() {
-        return interactive && radioPowered && !menuBlocksDriving ? state : DrivingState.INACTIVE;
+        DrivingState current = state;
+        if (current == DrivingState.FAILSAFE) return current;
+        return interactive && radioPowered && !menuBlocksDriving ? current : DrivingState.INACTIVE;
     }
 
     public boolean radioPowered() {
