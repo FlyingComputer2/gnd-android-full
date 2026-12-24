@@ -10,12 +10,22 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <application
         android:name=".GndFullApp"
         android:label="GND Full"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:requestLegacyExternalStorage="true"
         android:allowBackup="false">
+        <service
+            android:name=".RadioSessionService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Run the user-powered EdgeTX virtual RC transmitter, mixer and timers during app switching. No driving in background." />
+        </service>
         <activity
             android:name=".MainActivity"
             android:exported="true"

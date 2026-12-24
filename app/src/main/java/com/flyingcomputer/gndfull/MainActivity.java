@@ -156,6 +156,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         usbManager = (UsbManager) getSystemService(USB_SERVICE);
         control = GndFullApp.from(this).control();
+        control.setInteractive(false);
         EdgeTxAdapter edgeTx = control.adapter();
         edgeTxUi = new EdgeTxUiWire(control);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -419,12 +420,34 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         return cluster;
     }
 
+    private boolean resumed;
+
+    private void updateRadioService() {
+        Intent service = new Intent(this, RadioSessionService.class);
+        try {
+            if (control.radioPowered()) startForegroundService(service);
+            else stopService(service);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Cannot change radio foreground service", e);
+            showStatus("Background radio unavailable");
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (control != null) control.setInteractive(resumed && focused);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         GndFullApp.from(this).refreshMetricsStorage();
         if (control != null) {
+            resumed = true;
+            control.setInteractive(hasWindowFocus());
             control.setForeground(true);
+            updateRadioService();
             updatePowerButton();
             if (lcdView != null) {
                 lcdView.setRadioPowered(control.radioPowered());
@@ -435,6 +458,8 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onPause() {
         if (control != null) {
+            resumed = false;
+            control.setInteractive(false);
             control.setForeground(false);
         }
         super.onPause();
@@ -479,6 +504,12 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
+    private String metricsStorageLabel(GndFullApp app) {
+        java.io.File dir = app.csvLog().directory();
+        return dir == null ? "Metrics paused · Check Files access and storage"
+                : "Metrics storage · " + dir;
+    }
+
     private void chooseMetricsStorage(Button button) {
         if (!allFilesAccess()) {
             requestAllFilesAccess();
@@ -509,7 +540,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
                             .putString("metrics_volume", paths.get(index)).apply();
                     GndFullApp app = GndFullApp.from(this);
                     app.refreshMetricsStorage();
-                    button.setText("Metrics storage · " + app.csvLog().directory());
+                    button.setText(metricsStorageLabel(app));
                 })
                 .show();
     }
@@ -525,7 +556,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         actions.setOrientation(LinearLayout.VERTICAL);
         Button storage = new Button(this);
         storage.setAllCaps(false);
-        storage.setText("Metrics storage · " + app.csvLog().directory());
+        storage.setText(metricsStorageLabel(app));
         storage.setOnClickListener(v -> chooseMetricsStorage(storage));
         actions.addView(storage);
         actions.addView(export);
@@ -669,6 +700,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
     private void toggleRadioPower() {
         try {
             control.setRadioPower(!control.radioPowered());
+            updateRadioService();
             updatePowerButton();
             if (lcdView != null) {
                 lcdView.setRadioPowered(control.radioPowered());

@@ -36,7 +36,7 @@ final class MetricsArchive {
     }
 
     private void addRoot(File root, Object writerLock) throws IOException {
-        if (!root.exists()) return;
+        if (Files.isSymbolicLink(root.toPath()) || !root.exists()) return;
         for (File session : children(root)) {
             if (!session.getName().matches("[0-9]{8}-[0-9]{6}")
                     || !session.isDirectory() || Files.isSymbolicLink(session.toPath())) continue;

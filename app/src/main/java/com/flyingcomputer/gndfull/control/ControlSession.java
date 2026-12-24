@@ -34,6 +34,13 @@ public final class ControlSession implements AutoCloseable {
     private volatile DrivingState state = DrivingState.INACTIVE;
     private volatile int[] lastOutputs = new int[16];
     private volatile boolean menuBlocksDriving;
+    private volatile boolean interactive = true;
+
+    /** Independent of menu state so reconnects and dialog dismissal cannot enable background RC. */
+    public void setInteractive(boolean active) {
+        interactive = active;
+        if (!active) disarm();
+    }
     private volatile boolean linkHold;
     private volatile boolean radioPowered = true;
     private volatile ScheduledFuture<?> refresh;
@@ -78,7 +85,9 @@ public final class ControlSession implements AutoCloseable {
     }
 
     public DrivingState state() {
-        return state;
+        DrivingState current = state;
+        if (current == DrivingState.FAILSAFE) return current;
+        return interactive && radioPowered && !menuBlocksDriving ? current : DrivingState.INACTIVE;
     }
 
     public boolean radioPowered() {
@@ -93,7 +102,7 @@ public final class ControlSession implements AutoCloseable {
     }
 
     public boolean menuBlocksInput() {
-        return menuBlocksDriving;
+        return menuBlocksDriving || !interactive;
     }
 
     public void setRadioPower(boolean on) throws Exception {
@@ -175,7 +184,7 @@ public final class ControlSession implements AutoCloseable {
     }
 
     public void requestArm() {
-        if (menuBlocksDriving || state == DrivingState.FAILSAFE) {
+        if (!interactive || !radioPowered || menuBlocksDriving || state == DrivingState.FAILSAFE) {
             return;
         }
         state = DrivingState.ARMED;

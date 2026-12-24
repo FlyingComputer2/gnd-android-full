@@ -2,14 +2,25 @@
 
 Android ground station with on-device EdgeTX UI, virtual gimbals/switches, and USB rover video from the ground P4. This repository implements **milestone 0 / touch-display prototype scaffolding** described in the planning docs under [`../aidocs/gnd-android-full/`](../aidocs/gnd-android-full/).
 
+## Background radio
+
+While PWR is on, a foreground service keeps the existing EdgeTX process active during app switching.
+Home or Back leaves the radio running. Audio pauses and driving is blocked while minimized.
+USB and video can reconnect separately on return. PWR off ends the service, as does removing the task.
+Force-stop or process death still requires a fresh boot. No wake lock is held.
+
+Device check with the rover secured and disarmed: open an EdgeTX submenu and start a timer,
+switch away and back repeatedly, and verify the same menu and timer remain, including after
+USB reconnect. Confirm no driving frames while minimized. Repeat with PWR off and verify it stays off.
+
 ## Metrics storage
 
 Grant **☰ → Files access** to record in `Download/FlyingComputer/linklog/<session>`.
 On Android 11+ automatic mode prefers the first writable removable volume (including USB storage),
 then phone Downloads. Choose **☰ → Metrics storage** to pin a mounted card or phone Downloads.
 The button displays the active path. Opening the menu or resuming the app rechecks storage.
-Without access, recording uses app storage. A write failure switches subsequent rows to app storage.
-A failed row can be lost. Each active location has its own 2 GiB retention limit.
+Without shared storage or after a write failure, recording pauses. Reopen the menu after restoring access.
+Each active location has its own 2 GiB retention limit.
 ZIP export includes accessible previous app sessions and mounted log folders. Shared logs
 remain visible outside the app. Keep unrelated files out of the recording directory.
 
