@@ -10,6 +10,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import com.flyingcomputer.gndfull.control.ControlSession;
+import com.flyingcomputer.gndfull.csvlog.CliLog;
 import com.flyingcomputer.gndfull.csvlog.CsvLogService;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapter;
 import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapterFactory;
@@ -18,6 +19,7 @@ import com.flyingcomputer.gndfull.edgetx.EdgeTxAdapterFactory;
 public final class GndFullApp extends Application {
     private ControlSession control;
     private CsvLogService csvLog;
+    private CliLog cliLog;
 
     public static GndFullApp from(Context context) {
         return (GndFullApp) context.getApplicationContext();
@@ -56,6 +58,21 @@ public final class GndFullApp extends Application {
             csvLog.setEnabled(prefs.getBoolean("csv_log", true));
         }
         return csvLog;
+    }
+
+    /** The CLI tab's transcript, in the same session folder and ZIP as the metrics. */
+    public synchronized CliLog cliLog() {
+        if (cliLog == null) {
+            cliLog = new CliLog(
+                    csvLog(),
+                    java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                        Thread t = new Thread(r, "cli-log");
+                        t.setDaemon(true);
+                        return t;
+                    }),
+                    () -> android.os.SystemClock.elapsedRealtimeNanos() / 1000);
+        }
+        return cliLog;
     }
 
     private List<File> legacyMetricsFolders() {
