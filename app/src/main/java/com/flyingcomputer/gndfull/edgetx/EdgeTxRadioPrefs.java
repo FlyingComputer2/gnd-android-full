@@ -1,6 +1,5 @@
 package com.flyingcomputer.gndfull.edgetx;
 
-import android.util.Log;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
@@ -10,12 +9,13 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Applies gnd-android-full defaults to EdgeTX {@code RADIO/radio.yml} on the SD seed root. */
 public final class EdgeTxRadioPrefs {
-    private static final String TAG = "EdgeTxRadioPrefs";
     private static final String PREFS_MARKER = "edgetx.prefs.version";
     /** Bump to re-apply defaults on existing installs. */
     static final String PREFS_VERSION = "2";
@@ -24,7 +24,9 @@ public final class EdgeTxRadioPrefs {
     public static final int STICK_MODE_2 = 1;
 
     private static final Pattern STICK_MODE_LINE =
-            Pattern.compile("^(stickMode:\\s*)\\d+\\s*$", Pattern.MULTILINE);
+            Pattern.compile("^(stickMode:[ \\t]*)(\\d+)", Pattern.MULTILINE);
+
+    private static final Pattern CHECKSUM_LINE = Pattern.compile("checksum: \\d+([\\r\\n]+)");
 
     private EdgeTxRadioPrefs() {}
 
@@ -56,7 +58,12 @@ public final class EdgeTxRadioPrefs {
         return ApplyResult.READY;
     }
 
-    /** After first boot created {@code radio.yml}, patch stick mode and mark prefs applied. */
+    /** True when first boot left a {@code radio.yml} that still needs {@link #completePostBootDefaults}. */
+    public static boolean needsPostBootDefaults(File sdRoot) throws IOException {
+        return !isPrefsApplied(new File(sdRoot, PREFS_MARKER)) && radioYaml(sdRoot).isFile();
+    }
+
+    /** With the radio stopped (it saves {@code radio.yml} on stop): patch stick mode and mark prefs applied. */
     public static boolean completePostBootDefaults(File sdRoot) throws IOException {
         File marker = new File(sdRoot, PREFS_MARKER);
         if (isPrefsApplied(marker)) {
@@ -72,22 +79,50 @@ public final class EdgeTxRadioPrefs {
     }
 
     static boolean patchStickMode(File radioYaml, int stickMode) throws IOException {
-        String body = readUtf8(radioYaml);
+        // ISO-8859-1 maps bytes 1:1, so everything not edited here stays byte-identical.
+        String body = new String(Files.readAllBytes(radioYaml.toPath()), StandardCharsets.ISO_8859_1);
         Matcher matcher = STICK_MODE_LINE.matcher(body);
         String next;
         if (matcher.find()) {
-            String line = matcher.group();
-            int current = Integer.parseInt(line.replaceAll("\\D+", ""));
-            if (current == stickMode) {
+            if (Integer.parseInt(matcher.group(2)) == stickMode) {
                 return false;
             }
-            next = matcher.replaceFirst(Matcher.quoteReplacement(matcher.group(1) + stickMode));
+            next = body.substring(0, matcher.start(2)) + stickMode + body.substring(matcher.end(2));
         } else {
-            String suffix = body.endsWith("\n") || body.isEmpty() ? "" : "\n";
-            next = body + suffix + "stickMode: " + stickMode + "\n";
+            String eol = body.contains("\r\n") ? "\r\n" : "\n";
+            String suffix = body.endsWith("\n") || body.isEmpty() ? "" : eol;
+            next = body + suffix + "stickMode: " + stickMode + eol;
         }
-        writeUtf8(radioYaml, next);
+        // A file cut short by a kill would lose the settings: write beside it, then replace.
+        File tmp = new File(radioYaml.getPath() + ".gnd");
+        Files.write(tmp.toPath(), withChecksum(next).getBytes(StandardCharsets.ISO_8859_1));
+        Files.move(tmp.toPath(), radioYaml.toPath(), StandardCopyOption.REPLACE_EXISTING);
         return true;
+    }
+
+    /**
+     * EdgeTX rejects a {@code radio.yml} whose leading {@code checksum:} line does not match the
+     * rest and falls back to defaults: CRC-16/CCITT, initial 0xFFFF, over every byte after that
+     * line's end of line (readYamlFile in EdgeTX's sdcard_yaml.cpp).
+     */
+    static String withChecksum(String body) {
+        Matcher m = CHECKSUM_LINE.matcher(body);
+        if (!m.lookingAt()) {
+            return body;
+        }
+        String rest = body.substring(m.end());
+        return "checksum: " + crc16(rest.getBytes(StandardCharsets.ISO_8859_1)) + m.group(1) + rest;
+    }
+
+    static int crc16(byte[] data) {
+        int crc = 0xFFFF;
+        for (byte b : data) {
+            crc ^= (b & 0xFF) << 8;
+            for (int i = 0; i < 8; i++) {
+                crc = ((crc & 0x8000) != 0 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xFFFF;
+            }
+        }
+        return crc;
     }
 
     private static File radioYaml(File sdRoot) {
@@ -116,33 +151,6 @@ public final class EdgeTxRadioPrefs {
                         new OutputStreamWriter(new FileOutputStream(marker), StandardCharsets.UTF_8))) {
             writer.write(PREFS_VERSION);
             writer.newLine();
-        }
-    }
-
-    private static String readUtf8(File file) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader reader =
-                new BufferedReader(
-                        new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (sb.length() > 0) {
-                    sb.append('\n');
-                }
-                sb.append(line);
-            }
-        }
-        return sb.toString();
-    }
-
-    private static void writeUtf8(File file, String body) throws IOException {
-        try (BufferedWriter writer =
-                new BufferedWriter(
-                        new OutputStreamWriter(new FileOutputStream(file), StandardCharsets.UTF_8))) {
-            writer.write(body);
-            if (!body.endsWith("\n")) {
-                writer.newLine();
-            }
         }
     }
 }

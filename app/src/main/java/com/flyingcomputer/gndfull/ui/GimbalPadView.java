@@ -164,6 +164,12 @@ public final class GimbalPadView extends View {
         invalidate();
     }
 
+    /** Springs both axes to neutral, held Y included, and drops the finger. */
+    public void centre() {
+        heldNormY = 0;
+        release();
+    }
+
     private void release() {
         activePointer = -1;
         if (holdY) {

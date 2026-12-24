@@ -55,4 +55,26 @@ public class EdgeTxRadioPrefsTest {
                 original,
                 new String(java.nio.file.Files.readAllBytes(radio.toPath()), StandardCharsets.UTF_8));
     }
+
+    @Test
+    public void crc16_isTheOneEdgeTxUses() {
+        assertEquals(0x29B1, EdgeTxRadioPrefs.crc16("123456789".getBytes(StandardCharsets.US_ASCII)));
+    }
+
+    /** EdgeTX drops the whole file, and falls back to Mode 1, when the checksum does not match. */
+    @Test
+    public void patchStickMode_updatesChecksumAndKeepsEveryOtherByte() throws Exception {
+        String rest = "manuallyEdited: 0\r\nstickMode: 0\r\nownerRegistrationID: \"\u00e9\"\r\n";
+        File radio = folder.newFile("radio.yml");
+        java.nio.file.Files.write(
+                radio.toPath(), ("checksum: 1\r\n" + rest).getBytes(StandardCharsets.ISO_8859_1));
+        assertTrue(EdgeTxRadioPrefs.patchStickMode(radio, EdgeTxRadioPrefs.STICK_MODE_2));
+
+        String want = rest.replace("stickMode: 0", "stickMode: 1");
+        int crc = EdgeTxRadioPrefs.crc16(want.getBytes(StandardCharsets.ISO_8859_1));
+        assertEquals(
+                "checksum: " + crc + "\r\n" + want,
+                new String(java.nio.file.Files.readAllBytes(radio.toPath()), StandardCharsets.ISO_8859_1));
+        assertFalse(new File(radio.getPath() + ".gnd").exists());
+    }
 }

@@ -66,4 +66,16 @@ public final class ControlSessionInputTest {
         assertEquals(moved.sticks()[0], adapter.lastInput().sticks()[0]);
         assertNotEquals(0, adapter.lastInput().sticks()[0]);
     }
+
+    @Test
+    public void aHungUiThreadStopsDriving() throws Exception {
+        session.onUsbConnected();
+        session.uiHeartbeat();
+        session.requestArm();
+        assertEquals(DrivingState.ARMED, session.state());
+        TimeUnit.NANOSECONDS.sleep(ControlSession.UI_STALL_NANOS + 50_000_000L);
+        assertEquals(DrivingState.INACTIVE, session.state());
+        session.uiHeartbeat();
+        assertEquals(DrivingState.ARMED, session.state());
+    }
 }

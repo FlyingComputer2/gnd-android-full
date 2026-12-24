@@ -32,6 +32,7 @@ void edgetx_wasm_touch_down(EdgeTxWasmHost* host, int16_t x, int16_t y);
 
 void edgetx_wasm_touch_up(EdgeTxWasmHost* host);
 
+// UI-thread safe (never wait for wasm): lcd_flushed, copy_lcd_rgb565, boot_complete.
 void edgetx_wasm_lcd_flushed(EdgeTxWasmHost* host);
 
 uint32_t edgetx_wasm_lcd_width(const EdgeTxWasmHost* host);

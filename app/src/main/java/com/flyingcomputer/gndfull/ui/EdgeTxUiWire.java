@@ -34,38 +34,29 @@ public final class EdgeTxUiWire {
     }
 
     public void wireGimbal(GimbalPadView view, boolean leftStick) {
-        view.setListener(
-                new GimbalPadView.Listener() {
-                    @Override
-                    public void onAxis(int normX, int normY) {
-                        if (!isInputActive()) {
-                            return;
-                        }
-                        if (leftStick) {
-                            sticks[0] = normX;
-                            sticks[1] = normY;
-                        } else {
-                            sticks[2] = normX;
-                            sticks[3] = normY;
-                        }
-                        publish();
-                    }
+        view.setListener(gimbalListener(leftStick));
+    }
 
-                    @Override
-                    public void onRelease() {
-                        if (!isInputActive()) {
-                            return;
-                        }
-                        if (leftStick) {
-                            sticks[0] = 0;
-                            sticks[1] = 0;
-                        } else {
-                            sticks[2] = 0;
-                            sticks[3] = 0;
-                        }
-                        publish();
-                    }
-                });
+    /**
+     * Stick moves and releases always reach the pending snapshot, also while the menu is open,
+     * focus is lost or the radio is off: EdgeTX must resume with what the screen shows, never with
+     * the position from before. ControlSession decides what is sent.
+     */
+    GimbalPadView.Listener gimbalListener(boolean leftStick) {
+        int x = leftStick ? 0 : 2;
+        return new GimbalPadView.Listener() {
+            @Override
+            public void onAxis(int normX, int normY) {
+                sticks[x] = normX;
+                sticks[x + 1] = normY;
+                publish();
+            }
+
+            @Override
+            public void onRelease() {
+                onAxis(0, 0);
+            }
+        };
     }
 
     /** Binds strip {@code row} (0 upper, 1 lower) to slots {@code row*4 .. row*4+3}. */
@@ -186,7 +177,9 @@ public final class EdgeTxUiWire {
         android.widget.ImageButton b = iconButton(nav, heightPx, icon, label);
         b.setOnTouchListener(
                 (v, event) -> {
-                    if (!control.radioPowered()) {
+                    // Releases always go through, or a key held at power off would stick.
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                            && !control.radioPowered()) {
                         return true;
                     }
                     switch (event.getActionMasked()) {
@@ -216,7 +209,9 @@ public final class EdgeTxUiWire {
                 };
         b.setOnTouchListener(
                 (v, event) -> {
-                    if (!control.radioPowered()) {
+                    // Releases always go through, or a key held at power off would stick.
+                    if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                            && !control.radioPowered()) {
                         return true;
                     }
                     switch (event.getActionMasked()) {
