@@ -20,9 +20,9 @@ public class MetricsArchiveTest {
         String current = "20261224-120000";
         CsvLogService service = new CsvLogService(root.toFile(), current, 1, 1);
         Path old = Files.createDirectory(root.resolve("20261223-080000"));
-        Files.writeString(old.resolve("rov_link.2.log.000"), "rov");
-        Files.writeString(old.resolve("gnd_sys.1.log.001"), "gnd");
-        Files.writeString(old.resolve("notes.txt"), "excluded");
+        Files.write(old.resolve("rov_link.2.log.000"), "rov".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(old.resolve("gnd_sys.1.log.001"), "gnd".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(old.resolve("notes.txt"), "excluded".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         service.phoneRow("sys", "time", false, "1");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         int count = service.exportZip(() -> {
@@ -43,7 +43,7 @@ public class MetricsArchiveTest {
         assertEquals("gnd", entries.get("20261223-080000/gnd_sys.1.log.001"));
         String phone = current + "/phone_sys.1.log.000";
         assertEquals("time\n1\n", entries.get(phone));
-        assertEquals("time\n1\n2\n", Files.readString(root.resolve(phone)));
+        assertEquals("time\n1\n2\n", new String(Files.readAllBytes(root.resolve(phone)), java.nio.charset.StandardCharsets.UTF_8));
     }
 
     @Test
