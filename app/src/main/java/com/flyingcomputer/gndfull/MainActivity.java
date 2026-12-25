@@ -473,6 +473,7 @@ public final class MainActivity extends Activity implements SurfaceHolder.Callba
         }
 
         cliView = new CliView(this);
+        cliView.setLog(GndFullApp.from(this).cliLog());
         // Consoles over the ground USB link (channel 4), not IP.
         cliView.setLink(usbSession.cliUsb());
         cliView.setRcLink(usbSession.rcUsb());

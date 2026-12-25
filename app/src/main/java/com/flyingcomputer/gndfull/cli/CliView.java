@@ -19,6 +19,7 @@ import android.widget.Filter;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.flyingcomputer.gndfull.csvlog.CliLog;
 import com.flyingcomputer.gndfull.transport.CliUsbHandler;
 import com.flyingcomputer.gndfull.transport.RcUsbHandler;
 import com.flyingcomputer.gndfull.transport.msp.MspV2;
@@ -54,6 +55,7 @@ public final class CliView extends LinearLayout {
     private com.flyingcomputer.gndfull.transport.CliUsbTransport fsLink;
     private ScpConsole fs;
     private RcUsbHandler rcLink;
+    private CliLog log;
     private RoverParams.Request pendingRc;
     private Pane pendingRcPane;
     private final Runnable rcTimeout = () -> {
@@ -82,7 +84,28 @@ public final class CliView extends LinearLayout {
             this.timeout = () -> print("… no reply (" + REPLY_TIMEOUT_MS / 1000 + " s)");
         }
 
+        /** A line of the app's own (not from the console). */
         void print(String s) {
+            log(CliLog.APP, s);
+            show(s);
+        }
+
+        void reply(String s) {
+            log(CliLog.REPLY, s);
+            show(s);
+        }
+
+        void command(String line) {
+            log(CliLog.COMMAND, line);
+            show("> " + line);
+        }
+
+        private void log(String kind, String s) {
+            CliLog l = log;
+            if (l != null) l.record(target.name().toLowerCase(java.util.Locale.ROOT), kind, s);
+        }
+
+        private void show(String s) {
             buffer.append(s);
             text.setText(buffer.toString());
             scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
@@ -231,6 +254,11 @@ public final class CliView extends LinearLayout {
         return b;
     }
 
+    /** Every command, reply and app message also goes to the metrics recording. */
+    public void setLog(CliLog log) {
+        this.log = log;
+    }
+
     /** The ground USB console link; replies are routed by console port. */
     public void setLink(CliUsbHandler link) {
         this.link = link;
@@ -254,7 +282,7 @@ public final class CliView extends LinearLayout {
     private void onRcReply(MspV2.Frame frame) {
         if (pendingRc == null || !pendingRc.matches(frame)) return;
         ui.removeCallbacks(rcTimeout);
-        pendingRcPane.print(pendingRc.reply(frame));
+        pendingRcPane.reply(pendingRc.reply(frame));
         pendingRc = null;
         pendingRcPane = null;
     }
@@ -299,11 +327,11 @@ public final class CliView extends LinearLayout {
         for (Pane p : panes) {
             if (p.target.port == port) {
                 ui.removeCallbacks(p.timeout);
-                p.print(text);
+                p.reply(text);
                 return;
             }
         }
-        panes[focus].print(":" + port + " " + text);
+        panes[focus].reply(":" + port + " " + text);
     }
 
     private void setFocus(int index) {
@@ -416,7 +444,7 @@ public final class CliView extends LinearLayout {
     private void send(String line) {
         Pane p = panes[focus];
         p.history.add(line);
-        p.print("> " + line);
+        p.command(line);
         if (p.target == ConsoleTarget.ROV_RC) {
             sendRc(p, line);
             return;
@@ -427,7 +455,7 @@ public final class CliView extends LinearLayout {
                 p.print("! not connected");
                 return;
             }
-            c.submit(line, s -> ui.post(() -> p.print(s)));
+            c.submit(line, s -> ui.post(() -> p.reply(s)));
             return;
         }
         CliUsbHandler l = link;
